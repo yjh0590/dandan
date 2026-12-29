@@ -133,7 +133,7 @@ function layout() {
 function option(i, r, className, style, ...children) {
   return el('div', {
     className, style, id: `r${i}`, role: 'option', 'aria-selected': i === active, 'aria-setsize': ids.length, 'aria-posinset': i + 1,
-    title: lines ? r.line : isDense() ? `${r.word} ${r.pos}\n${r.def}` : r.def,
+    title: lines ? r.line : isDense() ? `${r.word} ${r.pos}\n${r.def}`.trim() : r.def,
     onclick: (e) => {
       const from = e.currentTarget.getBoundingClientRect()
       select(i)
@@ -444,8 +444,8 @@ function render(d) {
   }
   parts.push(el('section', { className: 'group more' },
     d.endsWith > 0 ? el('button', { className: 'btn', onclick: () => find(d.word, 'end') }, `이 말로 끝나는 단어 ${d.endsWith.toLocaleString()}개`) : null,
-    el('button', { className: 'btn', onclick: () => find(d.word, 'def') }, '뜻풀이에 이 말이 나오는 단어'),
-    el('button', { className: 'btn', onclick: () => find(d.word, 'usage') }, '이 말이 쓰인 문장')))
+    !api.wordsOnly && el('button', { className: 'btn', onclick: () => find(d.word, 'def') }, '뜻풀이에 이 말이 나오는 단어'),
+    !api.wordsOnly && el('button', { className: 'btn', onclick: () => find(d.word, 'usage') }, '이 말이 쓰인 문장')))
   detail.replaceChildren(...parts)
 }
 

@@ -22,6 +22,9 @@ function splitLast(q) {
   return q.slice(0, -1) + String.fromCharCode(0xac00 + code - (code % 28) + rest) + next
 }
 
+/** 색인 글자의 초성. 한글이 아니면 그대로 둔다. */
+const choOf = (keys) => keys.replace(/[가-힣]/g, (c) => CHO[Math.floor((c.charCodeAt(0) - 0xac00) / 588)])
+
 const isCho = (c) => CHO.includes(c)
 
 /** '도ㅈ'처럼 초성이 섞인 검색어를 정규식으로 바꾼다. */
@@ -108,4 +111,4 @@ function createIndex({ keys, cho, kinds, poses }) {
   return { search, passes, isExact, lengths, size: n }
 }
 
-module.exports = { createIndex, normalize, splitLast, KIND, POS }
+module.exports = { createIndex, normalize, choOf, splitLast, KIND, POS }

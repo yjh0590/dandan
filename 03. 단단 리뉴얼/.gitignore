@@ -2,3 +2,4 @@ node_modules/
 data/dict.db
 data/dict.tmp
 __pycache__/
+web/dist/
