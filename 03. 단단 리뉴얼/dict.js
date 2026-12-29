@@ -211,6 +211,7 @@ function openDict(file, legacy = []) {
 
   return {
     size: index.size,
+    lengths: index.lengths,
     /** { ids, hits, lines }: hits는 뜻풀이·용례 검색에만 있고, lines면 결과 하나가 문장 하나다. */
     search(query, opt = {}) {
       if (query.trim() && opt.mode === 'def') return searchDef(query, opt)

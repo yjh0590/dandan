@@ -3,26 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" />
     <title>단단</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <header>
-      <h1>단단</h1>
-      <nav aria-label="화면">
-        <button data-view="dict" aria-current="page">사전</button>
-        <button data-view="saved">단어장</button>
-      </nav>
-      <button id="pin" class="quiet" aria-pressed="false">항상 위</button>
-    </header>
-
     <main id="browse">
       <section class="finder" aria-label="찾기">
-        <div class="search">
+        <header>
+          <h1 class="tied">단단</h1>
           <input id="q" type="text" role="combobox" aria-expanded="true" aria-controls="list" aria-autocomplete="list"
             aria-label="단어 찾기" placeholder="단어, 초성, 한자, 영어 (도전, ㄷㅈ, 挑戰)" autocomplete="off" spellcheck="false" autofocus />
-        </div>
+          <nav aria-label="화면">
+            <button data-view="dict" aria-current="page">사전</button>
+            <button data-view="saved">단어장</button>
+          </nav>
+          <button id="pin" class="quiet" aria-pressed="false">항상 위</button>
+        </header>
         <div class="filters">
           <select id="mode" aria-label="찾는 방법">
             <option value="contain">들어 있는 말</option>
@@ -55,16 +52,17 @@
           <div id="list" role="listbox" aria-label="찾은 단어"></div>
           <p id="empty" class="empty" hidden></p>
         </div>
+        <footer>
+          <span>자료: 국립국어원 우리말샘(CC BY-SA 2.0 KR), 한국어 학습용 어휘 목록(공공누리 제1유형)</span>
+          <span class="keys"><kbd>↑</kbd><kbd>↓</kbd> 이동 <kbd>Enter</kbd> 복사 <kbd>Ctrl</kbd><kbd>D</kbd> 저장</span>
+        </footer>
       </section>
       <article id="detail" aria-label="단어 풀이" tabindex="-1"></article>
     </main>
 
-
-    <footer>
-      <span>자료: 국립국어원 우리말샘(CC BY-SA 2.0 KR), 한국어 학습용 어휘 목록(공공누리 제1유형)</span>
-      <span class="keys"><kbd>↑</kbd><kbd>↓</kbd> 이동 <kbd>Enter</kbd> 복사 <kbd>Ctrl</kbd><kbd>D</kbd> 저장</span>
-    </footer>
+    <svg id="fly" class="cord" aria-hidden="true"><path class="red" pathLength="1" d="M0 0"/><path class="blue" pathLength="1" d="M0 0"/></svg>
     <div id="toast" role="status"></div>
+    <script src="cord.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

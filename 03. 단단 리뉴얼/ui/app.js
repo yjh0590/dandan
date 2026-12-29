@@ -33,8 +33,8 @@ async function copy(text) {
 }
 
 // ── 결과 목록 (보이는 줄만 그린다) ─────────────────────────
-const DENSE_W = 96
-let rowH = 34
+const COMMON = 3000, KNOWN = 60000 // 단어 id가 곧 순위: 흔한 말은 글자를 키운다
+let rowH = 38
 // ponytail: 요소 높이 한계(약 3,300만 px, 배율 포함) 때문에 30만 줄까지만 스크롤. 건수는 전체를 표시한다.
 const MAX_LINES = 300000
 let view = 'dict'
@@ -42,18 +42,23 @@ let ids = new Uint32Array()
 let hits = null // 뜻풀이 검색은 맞은 뜻, 용례 검색은 문장 번호
 let lines = false // 결과 하나가 문장 하나인지
 let active = 0
-let cols = 1
+let breaks = null // 가닥으로 볼 때 줄마다 첫 단어의 차례
+let lineTotal = 0
+let lengths = new Uint8Array()
 let ticket = 0
 let cache = new Map()
 
 const wantsDense = () => $('dense').getAttribute('aria-pressed') === 'true'
 const isDense = () => wantsDense() && !lines
+/** 단어장을 처음 상태로 열면 열 개씩 묶은 단으로 보인다. ponytail: 2,000개까지, 넘으면 목록으로 본다. */
+const isSheaf = () => view === 'saved' && isDense() && !searched.trim() && $('kind').value === '0' && $('pos').value === '0' && ids.length > 0 && ids.length <= 2000
 const keyOf = (i) => (hits ? hits[i] : ids[i])
 
 let searching
 const runSearch = () => (searching = searchNow())
 async function searchNow() {
   const mine = ++ticket
+  pulled = null
   searched = q.value
   const opt = { mode: $('mode').value, kind: +$('kind').value, pos: +$('pos').value }
   const found = await api[view === 'saved' ? 'searchSaved' : 'search'](q.value, opt)
@@ -63,30 +68,89 @@ async function searchNow() {
   $('dense').disabled = lines
   active = 0
   scroll.scrollTop = 0
-  $('count').textContent = `${ids.length.toLocaleString()}개`
+  $('count').textContent = `${ids.length.toLocaleString()}개${isSheaf() ? `, ${bundles(ids.length)}` : ''}`
   $('empty').hidden = ids.length > 0
   $('empty').textContent = view === 'saved' && !q.value.trim()
     ? '저장한 단어가 없습니다. 사전에서 단어를 고르고 저장을 누르세요.'
     : /^(def|usage)$/.test(opt.mode) && /[ㄱ-ㅎ]/.test(q.value)
       ? '뜻풀이와 용례에서는 초성으로 찾을 수 없습니다. 글자를 끝까지 입력하세요.'
       : '맞는 단어가 없습니다. 글자를 줄이거나 종류와 품사를 모두로 바꿔 보세요.'
-  layout()
+  layout().then(() => {
+    if (mine !== ticket) return
+    if (gathering) gather(list)
+    else if (combed !== searched && isDense()) comb(list)
+    gathering = false
+    combed = searched
+  })
   showActive()
+}
+let gathering = false
+let combed = ''
+
+const COUNT = ['', '한', '두', '세', '네', '다섯', '여섯', '일곱', '여덟', '아홉']
+function bundles(n) {
+  const full = Math.floor(n / SHEAF), rest = n % SHEAF
+  return [full && `${COUNT[full] ?? full} 단`, rest && `${COUNT[rest]} 낱`].filter(Boolean).join('과 ')
+}
+
+/** 글자 수로 폭을 어림해 줄을 채운다. 41만 개도 몇 ms면 끝난다. */
+function breakLines(width) {
+  const at = new Uint32Array(ids.length + 1)
+  let n = 0, used = Infinity
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i], w = strandWidth(id, lengths[id])
+    if (used + w > width) { at[n++] = i; used = 0 }
+    used += w
+  }
+  at[n] = ids.length
+  lineTotal = n
+  return at
+}
+/** 한글 한 글자는 글꼴 크기의 0.91배. 띄어쓰기 수는 모르므로 어림하고, 오차는 여백 17px이 받아 준다. */
+function strandWidth(id, len) {
+  const size = id < COMMON ? 18 : id < KNOWN ? 16 : 15
+  return Math.max(44, size * (0.91 * len + (len > 4 ? 0.1 * len : 0)) + 17) + 3
+}
+const startOf = (line) => (breaks ? breaks[Math.min(line, lineTotal)] : Math.min(line, ids.length))
+function lineOf(i) {
+  if (!breaks) return i
+  let lo = 0, hi = lineTotal
+  while (lo < hi - 1) { const mid = (lo + hi) >> 1; breaks[mid] <= i ? (lo = mid) : (hi = mid) }
+  return lo
 }
 
 function layout() {
   browse.classList.toggle('wide', isDense())
-  rowH = lines ? 56 : isDense() ? 27 : 34
-  cols = isDense() ? Math.max(1, Math.floor(scroll.clientWidth / DENSE_W)) : 1
-  list.classList.toggle('dense', isDense())
-  list.style.height = `${Math.min(MAX_LINES, Math.ceil(ids.length / cols)) * rowH}px`
-  draw()
+  rowH = lines ? 60 : isDense() ? 31 : 38
+  breaks = isDense() && !isSheaf() ? breakLines(list.clientWidth + 3) : null
+  if (!breaks) lineTotal = ids.length
+  list.className = isSheaf() ? 'sheaves' : isDense() ? 'dense' : ''
+  list.style.height = isSheaf() ? '' : `${Math.min(MAX_LINES, lineTotal) * rowH}px`
+  return draw()
 }
+
+/** 결과 하나. 목록, 가닥, 문장이 모두 같은 방식으로 골라진다. */
+function option(i, r, className, style, ...children) {
+  return el('div', {
+    className, style, id: `r${i}`, role: 'option', 'aria-selected': i === active, 'aria-setsize': ids.length, 'aria-posinset': i + 1,
+    title: lines ? r.line : isDense() ? `${r.word} ${r.pos}\n${r.def}` : r.def,
+    onclick: (e) => {
+      const from = e.currentTarget.getBoundingClientRect()
+      select(i)
+      openDetail(ids[i])
+      pulled = { from }
+      if (lines) copy(r.line)
+      else browse.classList.add('open')
+    },
+  }, ...children)
+}
+let pulled = null // 직접 고른 말이면 실을 감는다. 글자를 치는 동안에는 감지 않는다.
 
 async function draw() {
   const source = ids
-  const from = Math.max(0, Math.floor(scroll.scrollTop / rowH) - 6) * cols
-  const to = Math.min(ids.length, (Math.ceil((scroll.scrollTop + scroll.clientHeight) / rowH) + 6) * cols)
+  const sheaf = isSheaf()
+  const top = sheaf ? 0 : firstLine(), from = startOf(top)
+  const to = sheaf ? ids.length : startOf(Math.ceil((scroll.scrollTop + scroll.clientHeight) / rowH) + 4)
   const need = [], needHits = hits && []
   for (let i = from; i < to; i++) if (!cache.has(keyOf(i))) { need.push(i); needHits?.push(hits[i]) }
   if (need.length) {
@@ -94,47 +158,78 @@ async function draw() {
     if (source !== ids) return
     if (cache.size > 5000) cache = new Map()
     rows.forEach((r, k) => cache.set(keyOf(need[k]), r))
-    if (!isCurrent(from)) return draw()
+    if (!sheaf && top !== firstLine()) return draw()
   }
   const dense = isDense()
   const nodes = []
-  for (let i = from; i < to; i++) {
-    const r = cache.get(keyOf(i))
-    if (!r) return draw()
-    nodes.push(el('div', {
-      className: lines ? 'row line' : 'row', id: `r${i}`, role: 'option', 'aria-selected': i === active, 'aria-setsize': ids.length, 'aria-posinset': i + 1,
-      style: `height:${rowH}px;top:${Math.floor(i / cols) * rowH}px;left:${((i % cols) / cols) * 100}%;width:${100 / cols}%`,
-      title: lines ? r.line : dense ? `${r.word} ${r.pos}\n${r.def}` : r.def,
-      onclick: () => {
-        select(i)
-        openDetail(ids[i])
-        if (lines) copy(r.line)
-        else browse.classList.add('open')
-      },
-    },
-    lines && el('span', { className: 's' }, ...marked(r.line)),
-    el('span', { className: `w ${posClass(r.pos)}` }, r.word),
-    ...(dense || lines ? [] : [
-      r.origin && el('span', { className: 'o' }, r.origin),
-      r.pos && el('span', { className: 'p' }, r.pos),
-      el('span', { className: 'd' }, r.def)])))
+  for (let i = from, line = top, end; i < to; i = end, line++) {
+    end = sheaf ? i + (i ? SHEAF : firstSheaf()) : startOf(line + 1)
+    const items = []
+    for (let k = i; k < end; k++) {
+      const r = cache.get(keyOf(k))
+      if (!r) return draw()
+      items.push([k, r])
+    }
+    if (sheaf) {
+      nodes.push(sheafOf(items))
+    } else if (dense) {
+      nodes.push(el('div', { className: 'strands', role: 'presentation', style: `top:${line * rowH}px` },
+        ...items.map(([k, r]) => option(k, r, `row ${posClass(r.pos)}${r.id < COMMON ? ' common' : r.id < KNOWN ? ' known' : ''}`, `flex-basis:${strandWidth(r.id, lengths[r.id]) - 3}px`, el('span', { className: 'w' }, r.word))),
+        end === ids.length && el('span', { className: 'gap' })))
+    } else {
+      const [, r] = items[0]
+      nodes.push(option(i, r, lines ? 'row line' : 'row', `top:${i * rowH}px;height:${rowH - 3}px`,
+        lines && el('span', { className: 's' }, ...marked(r.line)),
+        el('span', { className: `w ${posClass(r.pos)}` }, r.word),
+        ...(lines ? [] : [
+          r.origin && el('span', { className: 'o' }, r.origin),
+          r.pos && el('span', { className: 'p' }, r.pos),
+          el('span', { className: 'd' }, r.def)])))
+    }
   }
   list.replaceChildren(...nodes)
   if (ids.length) q.setAttribute('aria-activedescendant', `r${active}`)
   else q.removeAttribute('aria-activedescendant')
 }
+/** 새로 저장한 말은 첫 단에 모인다. 다 찬 단은 단어를 더 저장해도 그대로다. */
+const firstSheaf = () => ids.length % SHEAF || SHEAF
+function sheafOf(items) {
+  return el('div', { className: 'sheaf', role: 'presentation', style: `width:${items.length * SLIP + 14}px` },
+    ...items.map(([k, r], n) => {
+      const y = [4, 0, 7, 2, 9, 3, 6, 0, 8, 2][n], lean = ((n - (items.length - 1) / 2) * 0.95).toFixed(2)
+      return option(k, r, `row slip ${posClass(r.pos)}`, `margin-top:${y}px;height:${[232, 240, 226, 236, 228, 238, 224, 239, 230, 234][n] - y}px;rotate:${lean}deg;transform-origin:50% ${162 - y}px`,
+        el('span', { className: 'w', style: `font-size:${Math.max(13, Math.min(17, Math.floor(118 / r.word.length)))}px` }, r.word))
+    }), sheafCord(items.length))
+}
+/** 위아래 줄에서 같은 자리에 있는 단어까지 몇 칸인지. 단에서는 위아래 단의 같은 자리다. */
+function vertical(dir) {
+  if (!isSheaf()) {
+    const line = lineOf(active), to = Math.max(0, Math.min(lineTotal - 1, line + dir))
+    if (to === line) return 0
+    const place = (active - startOf(line) + 0.5) / (startOf(line + 1) - startOf(line))
+    return startOf(to) + Math.floor(place * (startOf(to + 1) - startOf(to))) - active
+  }
+  dir = Math.sign(dir)
+  const first = firstSheaf(), across = Math.max(1, [...list.children].filter((s) => s.offsetTop === list.firstElementChild?.offsetTop).length)
+  const at = active < first ? 0 : 1 + Math.floor((active - first) / SHEAF), slot = active < first ? active : (active - first) % SHEAF
+  const to = at + dir * across
+  if (to < 0 || to >= list.children.length) return 0
+  return (to ? first + (to - 1) * SHEAF + slot : Math.min(slot, first - 1)) - active
+}
+
 /** 찾은 말을 굵게 표시한다. */
 function marked(line) {
   const words = searched.match(/[\p{L}\p{N}]+/gu)
   if (!words) return [line]
   return line.split(new RegExp(`(?<![\\p{L}\\p{N}])(${words.join('|')})`, 'giu')).map((t, i) => (i % 2 ? el('mark', {}, t) : t))
 }
-const isCurrent = (from) => Math.max(0, Math.floor(scroll.scrollTop / rowH) - 6) * cols === from
+const firstLine = () => Math.max(0, Math.floor(scroll.scrollTop / rowH) - 4)
 
 function select(i) {
   if (!ids.length) return
   active = Math.max(0, Math.min(ids.length - 1, i))
-  const top = Math.floor(active / cols) * rowH
+  if (isSheaf()) return draw().then(() => $(`r${active}`)?.parentElement.scrollIntoView({ block: 'nearest' }))
+  const top = lineOf(active) * rowH
   if (top < scroll.scrollTop) scroll.scrollTop = top
   else if (top + rowH > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = top + rowH - scroll.clientHeight
   draw()
@@ -208,15 +303,17 @@ function roving(box) {
 function relRow(kind, items) {
   return el('div', { className: 'rel' }, el('span', {}, kind), roving(el('div', { className: 'chips', role: 'group', 'aria-label': kind },
     ...items.map(({ word, origin = '' }) => el('span', { className: 'chip' },
-      el('button', { className: 'go', onclick: () => go(word) }, word + origin),
+      el('button', { className: 'go', onclick: (e) => go(word, e) }, word + origin),
       el('button', { className: 'cp', 'aria-label': `${word} 복사`, title: '복사', onclick: () => copy(word) }, copyIcon()))))))
 }
 
-async function go(word) {
+async function go(word, e) {
+  const from = e.currentTarget.getBoundingClientRect() // 기다린 뒤에는 currentTarget이 비므로 먼저 잰다
   const id = await api.idOf(word)
   if (id === null) return toast(`사전에 따로 실리지 않은 말입니다: ${word}`)
   if (current) trail.push({ id: current.id, top: detail.scrollTop })
   openDetail(id, false, true)
+  pulled = { from }
 }
 
 let detailTicket = 0
@@ -231,6 +328,8 @@ async function loadDetail(id, fromList = false, linked = false, top = 0) {
   current = d
   render(d)
   detail.scrollTop = top
+  if (pulled) wind(detail.querySelector('.stage'), pulled.from)
+  pulled = null
 }
 
 async function back() {
@@ -245,7 +344,7 @@ async function toggleSaved() {
   d.saved = await api.toggleSaved(d.word)
   toast(d.saved ? `단어장에 저장했습니다: ${d.word}` : `단어장에서 뺐습니다: ${d.word}`)
   const btn = $('save')
-  if (btn && current === d) { btn.setAttribute('aria-pressed', d.saved); btn.textContent = d.saved ? '저장됨' : '저장' }
+  if (btn && current === d) { btn.setAttribute('aria-pressed', d.saved); btn.textContent = d.saved ? '저장됨' : '저장'; pull(restage(), d.saved) }
   if (view === 'saved') {
     const at = active, own = ids[at] === d.id
     await runSearch()
@@ -280,16 +379,36 @@ function renderSense(s) {
     s.hyper && relRow('상의어', [{ word: s.hyper, origin: ' (추정)' }]))
 }
 
+/** 묶을 말을 고른다. 풀이에 적힌 관계, 다른 풀이에서 이어진 말, 하의어 순서이고 비슷한말이 가장 앞이다. */
+function tiedWords(d) {
+  const all = [
+    ...d.senses.flatMap((s) => parseRelations(s.rel)).flatMap(([kind, items]) => items.map((i) => ({ kind, word: i.word }))),
+    ...Object.values(d.back.byGroup).flat().map((b) => ({ kind: b.kind, word: b.word })),
+  ].sort((a, b) => (b.kind === '비슷한말') - (a.kind === '비슷한말'))
+  const seen = new Set([d.word])
+  return [...all, ...d.hypo.map((h) => ({ kind: '하의어(추정)', word: h.word }))]
+    .filter(({ word }) => word.length <= 6 && !/^-|-$/.test(word) && !seen.has(word) && seen.add(word))
+    .slice(0, 8).map((w) => ({ ...w, onclick: (e) => go(w.word, e) }))
+}
+const stageOf = (d) => bundle(d.word, tiedWords(d), d.saved, detail.clientWidth || innerWidth)
+function restage() {
+  const stage = stageOf(current)
+  detail.querySelector('.stage').replaceWith(stage)
+  return stage
+}
+
 function render(d) {
   const groups = Map.groupBy(d.senses, (s) => s.grp)
   const backRows = (list, seen = new Set()) => [...Map.groupBy(list.filter((b) => !seen.has(b.word)), (b) => b.kind)]
     .map(([k, items]) => relRow(k, items.map((b) => ({ word: b.word, origin: b.source_origin && `(${b.source_origin})` }))))
 
-  const parts = [el('div', { className: 'head' },
+  const top = stageOf(d)
+  const kinds = [...new Set(top.shown.map((w) => w.kind))]
+  const parts = [top, el('div', { className: 'head' },
     el('button', { className: `btn back ${trail.length ? 'can' : ''}`, onclick: back }, trail.length ? '이전 단어' : '목록'),
-    el('h2', { className: posClass(d.pos) }, d.word),
+    el('p', { className: 'meta' }, kinds.length ? `함께 묶인 말: ${kinds.join(', ')}` : d.pos),
     el('button', { className: 'btn', onclick: () => copy(d.word) }, '복사'),
-    el('button', { className: 'btn', id: 'save', 'aria-pressed': d.saved, onclick: toggleSaved }, d.saved ? '저장됨' : '저장'))]
+    el('button', { className: 'btn save', id: 'save', 'aria-pressed': d.saved, onclick: toggleSaved }, d.saved ? '저장됨' : '저장'))]
 
   for (const [grp, senses] of groups) {
     const seen = new Set(senses.flatMap((s) => parseRelations(s.rel).flatMap(([, items]) => items.map((i) => i.word))))
@@ -346,6 +465,7 @@ function setView(name) {
     else b.removeAttribute('aria-current')
   }
   browse.classList.remove('open')
+  gathering = name === 'saved'
   runSearch()
   q.focus()
 }
@@ -369,6 +489,12 @@ $('dense').addEventListener('click', () => {
 })
 scroll.addEventListener('scroll', () => requestAnimationFrame(draw))
 new ResizeObserver(layout).observe(scroll)
+let detailWidth = 0
+new ResizeObserver(() => {
+  if (detail.clientWidth === detailWidth) return
+  detailWidth = detail.clientWidth
+  if (current && detailWidth) restage()
+}).observe(detail)
 
 async function copyActive() {
   await searching
@@ -383,10 +509,10 @@ q.addEventListener('keydown', (e) => {
   // 한글 조합 중에 누른 키는 조합용 이벤트와 진짜 이벤트로 두 번 올 수 있어 한 번만 처리한다.
   if (!e.isComposing && imeKey === e.code) { imeKey = ''; return e.preventDefault() }
   const key = e.isComposing ? e.code : e.key
-  const page = Math.floor(scroll.clientHeight / rowH) * cols
-  const step = { ArrowDown: cols, ArrowUp: -cols, PageDown: page, PageUp: -page, ...(cols > 1 && !e.altKey && { ArrowRight: 1, ArrowLeft: -1 }) }[key]
+  const page = Math.floor(scroll.clientHeight / rowH)
+  const step = { ArrowDown: vertical(1), ArrowUp: vertical(-1), PageDown: vertical(page), PageUp: vertical(-page), ...(isDense() && !e.altKey && { ArrowRight: 1, ArrowLeft: -1 }) }[key]
   if (e.isComposing && (step || key === 'Enter' || e.ctrlKey)) imeKey = e.code
-  if (step) { e.preventDefault(); select(active + step); showActive() }
+  if (step) { e.preventDefault(); select(active + step); showActive(); pulled = {} }
   else if (key === 'Enter') copyActive()
   else if (e.key === 'Escape') { q.value = ''; runSearch() }
 })
@@ -405,4 +531,8 @@ $('pin').addEventListener('click', async () => {
   $('pin').setAttribute('aria-pressed', on)
 })
 api.getPin().then((on) => $('pin').setAttribute('aria-pressed', on))
-api.getDense().then((on) => { $('dense').setAttribute('aria-pressed', on); runSearch() })
+Promise.all([api.getDense(), api.lengths()]).then(([on, table]) => {
+  lengths = table
+  $('dense').setAttribute('aria-pressed', on)
+  runSearch()
+})

@@ -102,7 +102,10 @@ function createIndex({ keys, cho, kinds, poses }) {
     return Uint32Array.from([...ids, ...run(split, opt).filter((id) => !seen.has(id))])
   }
 
-  return { search, passes, isExact, size: n }
+  /** 단어마다 글자 수(띄어쓰기 빼고). 화면이 단어를 받기 전에 줄을 나누는 데 쓴다. */
+  const lengths = () => Uint8Array.from({ length: n }, (_, id) => Math.min(255, starts[id + 1] - 1 - starts[id]))
+
+  return { search, passes, isExact, lengths, size: n }
 }
 
 module.exports = { createIndex, normalize, splitLast, KIND, POS }

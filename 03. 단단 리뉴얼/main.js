@@ -35,6 +35,7 @@ function start() {
       const keep = (_, i) => own.has(found.ids[i])
       return { ...found, ids: found.ids.filter(keep), hits: found.hits?.filter(keep) ?? null }
     },
+    lengths: () => dict.lengths(),
     rows: (ids, hits, lines) => dict.rows(ids, hits, lines),
     detail(id) {
       const d = dict.detail(id)
