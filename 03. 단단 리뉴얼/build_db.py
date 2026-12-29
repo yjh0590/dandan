@@ -1,0 +1,246 @@
+"""우리말샘 엑셀(.xls) 묶음을 앱이 읽는 data/dict.db 하나로 만든다.
+
+    pip install xlrd
+    python build_db.py ["엑셀 폴더"]
+"""
+import math
+import os
+import re
+import sqlite3
+import sys
+import time
+from array import array
+from collections import defaultdict
+from html import unescape
+from multiprocessing import Pool
+from pathlib import Path
+from urllib.parse import unquote
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_SRC = HERE.parent / "02. 단어장(단단)" / "korean_words.xlsx"
+OUT = HERE / "data" / "dict.db"
+
+CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+# 단어 종류 (search.js의 KIND와 같은 값)
+COMMON, TERM, PROPER, DIALECT, NORTH, OLD, PHRASE = 1, 2, 4, 8, 16, 32, 64
+NOUN, VERB, ADJ, ADV, OTHER = 1, 2, 4, 8, 16
+PROPER_FIELDS = {"지명", "인명", "책명", "고유명 일반"}
+KIND_SCORE = {COMMON: 100, TERM: 40, PHRASE: 30, PROPER: 10, DIALECT: 0, NORTH: 0, OLD: 0}
+COLUMNS = ["어휘", "구성 단위", "원어", "어원", "발음", "활용", "품사", "의미 번호", "뜻풀이",
+           "방언 지역", "문형", "문법", "범주", "용례", "전문 분야", "관련 어휘", "속담", "관용구",
+           "역사 정보", "규범 정보", "수어 정보"]
+
+# 원본에 실제로 쓰인 태그만 지운다. '<동의 속담>', '<Ctrl>', '<Love …>'는 본문이다.
+TAG = re.compile(r"</?(?:FL|DR|IN|I|i|l|EQU|font|span|strong|sense|a|BR|xk|sub|sup)\b[^>]*>")
+IMG = re.compile(r"<img\b[^>]*?latex=([^'\"&>]*)[^>]*>|<img\b[^>]*>", re.I)
+SUB = str.maketrans("0123456789+-－", "₀₁₂₃₄₅₆₇₈₉₊₋₋")
+SUP = str.maketrans("0123456789+-－n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻ⁿ")
+
+
+def script(text, table, mark):
+    done = text.translate(table)
+    return done if all(ord(c) in table.values() for c in done) else mark + text
+
+
+def latex(match):
+    """수식 그림은 주소에 든 LaTeX을 읽을 수 있는 글자로 푼다."""
+    t = unquote(match[1] or "")
+    t = re.sub(r"\\(?:left|right|mathrm|text|displaystyle|,|;|!)", "", t)
+    t = re.sub(r"_(?:\{([^{}]*)\}|(\w))", lambda m: script(m[1] or m[2] or "", SUB, "_"), t)
+    t = re.sub(r"\^(?:\{([^{}]*)\}|(\w))", lambda m: script(m[1] or m[2] or "", SUP, "^"), t)
+    return re.sub(r"[\\{}]", "", t).strip() or "[수식]"
+
+
+def plain(text):
+    if "<" in text:
+        text = IMG.sub(latex, text)
+        text = re.sub(r"<sub>([^<]*)</sub>", lambda m: script(m[1], SUB, ""), text)
+        text = re.sub(r"<sup>([^<]*)</sup>", lambda m: script(m[1], SUP, "^"), text)
+        text = TAG.sub("", text)
+    return unescape(text).replace("\xa0", " ").strip()
+
+
+def display(raw):
+    """'전기^전도' -> '전기 전도', '볏-논' -> '볏논', 접사 '-적'은 그대로."""
+    w = raw.replace("^", " ").strip()
+    head, tail = w.startswith("-"), w.endswith("-")
+    return ("-" if head else "") + w.replace("-", "") + ("-" if tail else "")
+
+
+def search_key(word):
+    return re.sub(r"[\s\-]", "", word).lower()
+
+
+def chosung(text):
+    return "".join(CHO[(ord(c) - 0xAC00) // 588] if "가" <= c <= "힣" else c for c in text)
+
+
+def relations(text):
+    """'비슷한말 쇄신(刷新), 유신(維新)\\n반대말 …' -> [(종류, 단어), …]"""
+    out = []
+    for line in text.split("\n"):
+        kind, _, rest = line.partition(" ")
+        rest = rest.removeprefix("어휘 ")
+        for item in re.sub(r"\([^()]*\)", "", rest).split(","):
+            if item.strip():
+                out.append((kind, display(item.strip())))
+    return out
+
+
+def kind_of(unit, category, field):
+    if category == "방언":
+        return DIALECT
+    if category == "북한어":
+        return NORTH
+    if category == "옛말":
+        return OLD
+    if unit in ("속담", "관용구"):
+        return PHRASE
+    if field:
+        return PROPER if field.strip("『』") in PROPER_FIELDS else TERM
+    return COMMON
+
+
+def pos_bit(pos):
+    if "명사" in pos and pos != "대명사":
+        return NOUN
+    for name, bit in (("동사", VERB), ("형용사", ADJ), ("부사", ADV)):
+        if name in pos:
+            return bit
+    return OTHER
+
+
+def pos_label(unit, pos):
+    if pos != "품사 없음":
+        return pos
+    return "" if unit == "단어" else unit
+
+
+def sense_score(kind, r):
+    """사용 빈도 자료가 없어 표제어가 얼마나 충실히 기술됐는지로 일상어를 가려낸다."""
+    s = KIND_SCORE[kind]
+    s += 3 * min(10, len(r["용례"].split("\n"))) if r["용례"] else 0
+    s += 25 if r["수어 정보"] else 0
+    s += 10 if r["역사 정보"] else 0
+    s += 8 if r["속담"] else 0
+    s += 8 if r["관용구"] else 0
+    s += 6 if r["발음"] else 0
+    s += 4 if r["관련 어휘"] else 0
+    s -= 60 if r["품사"] == "품사 없음" and r["구성 단위"] == "단어" else 0
+    s -= 30 if r["구성 단위"] == "구" else 0
+    return s
+
+
+def read_xls(path):
+    import xlrd
+    sheet = xlrd.open_workbook(path).sheet_by_index(0)
+    header = sheet.row_values(0)
+    missing = [c for c in COLUMNS if c not in header]
+    if missing:
+        raise SystemExit(f"{path}: 열이 없습니다 {missing}")
+    at = [header.index(c) for c in COLUMNS]
+    rows = []
+    for i in range(1, sheet.nrows):
+        v = sheet.row_values(i)
+        rows.append([plain(str(v[j])) for j in at])
+    return rows
+
+
+def main():
+    src = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SRC
+    files = sorted(str(p) for p in src.glob("*.xls"))
+    if not files:
+        raise SystemExit(f"엑셀 파일을 찾지 못했습니다: {src}")
+    t0 = time.time()
+
+    words = defaultdict(list)
+    total = 0
+    with Pool(min(6, os.cpu_count() or 1)) as pool:
+        for rows in pool.imap(read_xls, files):
+            total += len(rows)
+            for v in rows:
+                r = dict(zip(COLUMNS, v))
+                kind = kind_of(r["구성 단위"], r["범주"], r["전문 분야"])
+                words[display(r["어휘"])].append((sense_score(kind, r), kind, r))
+            print(f"\r읽는 중 {total:,}개 뜻", end="", flush=True)
+    print(f" ({time.time() - t0:.0f}초)")
+
+    ranked = []
+    for word, senses in words.items():
+        # 같은 원어·어원끼리 묶고, 가장 일상적인 묶음을 먼저 보여 준다.
+        groups = defaultdict(list)
+        for s in senses:
+            groups[s[2]["원어"], s[2]["어원"], s[1] in (DIALECT, NORTH, OLD)].append(s)
+        ordered = sorted(groups.values(), key=lambda g: (-max(s[0] for s in g), g[0][2]["의미 번호"]))
+        for g in ordered:
+            g.sort(key=lambda s: s[2]["의미 번호"])
+        best = max(s[0] for s in senses)
+        ranked.append((-(best + 8 * math.log2(len(senses))), len(word), word, ordered))
+    words.clear()
+    ranked.sort(key=lambda x: x[:3])
+
+    OUT.parent.mkdir(exist_ok=True)
+    tmp = OUT.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    db = sqlite3.connect(tmp)
+    db.executescript("""
+        PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA page_size=8192;
+        CREATE TABLE word(id INTEGER PRIMARY KEY, word TEXT, origin TEXT, pos TEXT, kind INT, def TEXT, senses INT);
+        CREATE TABLE sense(id INTEGER PRIMARY KEY, word_id INT, grp INT, pos TEXT, kind INT, origin TEXT, etym TEXT,
+            pron TEXT, conj TEXT, def TEXT, region TEXT, pattern TEXT, grammar TEXT, usage TEXT, field TEXT,
+            rel TEXT, proverb TEXT, idiom TEXT, history TEXT, norm TEXT);
+        CREATE TABLE backrel(key TEXT, kind TEXT, word TEXT);
+        CREATE TABLE blob(name TEXT PRIMARY KEY, data BLOB);
+        CREATE VIRTUAL TABLE def_fts USING fts5(def, content='', detail=none, prefix='1 2 3');
+    """)
+    keys, kinds, poses, sense_word = [], bytearray(), bytearray(), array("I")
+    sid = 0
+    for wid, (_, _, word, groups) in enumerate(ranked):
+        first = groups[0][0]
+        kind_mask = pos_mask = n = 0
+        sense_rows, back = [], []
+        for g, group in enumerate(groups):
+            for _, kind, r in group:
+                pos = pos_label(r["구성 단위"], r["품사"])
+                kind_mask |= kind
+                pos_mask |= pos_bit(r["품사"])
+                sense_rows.append((sid, wid, g, pos, kind, r["원어"], r["어원"], r["발음"], r["활용"], r["뜻풀이"],
+                                   r["방언 지역"], r["문형"], r["문법"], r["용례"], r["전문 분야"].strip("『』"),
+                                   r["관련 어휘"], r["속담"], r["관용구"], r["역사 정보"], r["규범 정보"]))
+                back += [(search_key(w), k, word) for k, w in relations(r["관련 어휘"]) if k in ("비슷한말", "반대말")]
+                sense_word.append(wid)
+                sid += 1
+                n += 1
+        db.execute("INSERT INTO word VALUES(?,?,?,?,?,?,?)",
+                   (wid, word, first[2]["원어"], pos_label(first[2]["구성 단위"], first[2]["품사"]), first[1],
+                    first[2]["뜻풀이"][:160], n))
+        db.executemany(f"INSERT INTO sense VALUES({','.join('?' * 20)})", sense_rows)
+        db.executemany("INSERT INTO def_fts(rowid, def) VALUES(?,?)", ((s[0], s[9]) for s in sense_rows))
+        db.executemany("INSERT INTO backrel VALUES(?,?,?)", back)
+        keys.append(search_key(word) or word)
+        kinds.append(kind_mask)
+        poses.append(pos_mask)
+        if wid % 50000 == 0:
+            print(f"\r쓰는 중 {wid:,}/{len(ranked):,}", end="", flush=True)
+
+    text = "\n".join(keys)
+    if sys.byteorder == "big":
+        sense_word.byteswap()
+    db.executemany("INSERT INTO blob VALUES(?,?)", [
+        ("keys", text.encode()), ("cho", chosung(text).encode()),
+        ("kinds", bytes(kinds)), ("poses", bytes(poses)), ("sense_word", sense_word.tobytes())])
+    db.executescript("""
+        CREATE INDEX word_word ON word(word);
+        CREATE INDEX sense_wid ON sense(word_id);
+        CREATE INDEX backrel_key ON backrel(key);
+        INSERT INTO def_fts(def_fts) VALUES('optimize');
+    """)
+    assert db.execute("SELECT count(*) FROM sense").fetchone()[0] == total, "뜻 개수가 원본과 다릅니다"
+    db.commit()
+    db.close()
+    os.replace(tmp, OUT)
+    print(f"\n완료: 단어 {len(ranked):,}개, 뜻 {total:,}개, {OUT.stat().st_size / 1e6:.0f}MB, {time.time() - t0:.0f}초")
+
+
+if __name__ == "__main__":
+    main()

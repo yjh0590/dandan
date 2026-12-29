@@ -1,0 +1,15 @@
+{
+  "name": "dandan",
+  "version": "2.0.0",
+  "private": true,
+  "description": "단단: 빠른 국어사전",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --no-warnings test_search.js && node --no-warnings test_store.js && python test_build_db.py",
+    "build:db": "python build_db.py"
+  },
+  "devDependencies": {
+    "electron": "^42.2.0"
+  }
+}
