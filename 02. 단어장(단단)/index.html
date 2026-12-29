@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>단단: 단어와 단어</title>
+    <style>
+      /* 현대적이고 Scannable한 레이아웃 디자인 */
+      body {
+        font-family: "Noto Sans KR", sans-serif;
+        background-color: #f1f3f5;
+        margin: 0;
+        padding: 20px;
+        display: flex;
+        justify-content: center;
+        overflow: hidden; /* 앱 자체 스크롤바 방지 */
+      }
+
+      .app-container {
+        background: white;
+        width: 100vw; /* 창 가로에 100% 맞춤 */
+        height: 100vh; /* 창 세로에 100% 맞춤 */
+        max-width: none; /* 기존 고정 제한 해제 */
+        padding: 25px;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column; /* 내부 요소들을 세로로 정렬 */
+      }
+
+      .header {
+        text-align: center;
+        margin-bottom: 25px;
+      }
+
+      .header h1 {
+        font-size: 32px;
+        color: #1c7ed6;
+        margin: 0;
+        font-weight: 800;
+        letter-spacing: -1px;
+      }
+
+      .header p {
+        font-size: 13px;
+        color: #868e96;
+        margin: 6px 0 0 0;
+      }
+
+      .search-box {
+        position: relative;
+        margin-bottom: 25px;
+      }
+
+      .search-box input {
+        width: 100%;
+        padding: 16px 18px;
+        font-size: 16px;
+        border: 2px solid #dee2e6;
+        border-radius: 14px;
+        outline: none;
+        box-sizing: border-box;
+        transition: all 0.2s;
+      }
+
+      .search-box input:focus {
+        border-color: #1c7ed6;
+        box-shadow: 0 0 0 4px rgba(28, 126, 214, 0.15);
+      }
+
+      .result-list {
+        max-height: 550px;
+        overflow-y: auto;
+        padding-right: 4px;
+      }
+
+      /* 단어 대분류 카드 (동음이의어 단위) */
+      .word-group {
+        background: #fff;
+        border: 1px solid #e9ecef;
+        border-radius: 16px;
+        padding: 20px;
+        margin-bottom: 16px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.02);
+      }
+
+      .word-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        border-bottom: 2px solid #f1f3f5;
+        padding-bottom: 10px;
+        margin-bottom: 15px;
+      }
+
+      .main-word {
+        font-size: 24px;
+        font-weight: 800;
+        color: #212529;
+      }
+
+      .homonym-badge {
+        font-size: 12px;
+        background: #343a40;
+        color: white;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        display: inline-flex;
+        justify-content: center;
+        align-items: center;
+        font-weight: bold;
+      }
+
+      /* 뜻별 상세 구역 (다의어 단위) */
+      .meaning-block {
+        background: #f8f9fa;
+        border-radius: 12px;
+        padding: 14px;
+        margin-bottom: 12px;
+      }
+
+      .meaning-block:last-child {
+        margin-bottom: 0;
+      }
+
+      .definition-row {
+        font-size: 14px;
+        color: #495057;
+        line-height: 1.5;
+        margin-bottom: 12px;
+        font-weight: 500;
+      }
+
+      .sense-no {
+        color: #1c7ed6;
+        font-weight: bold;
+        margin-right: 4px;
+      }
+
+      .tag {
+        font-size: 10px;
+        background: #e7f5ff;
+        color: #1c7ed6;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-weight: 600;
+        margin-left: 6px;
+        vertical-align: middle;
+      }
+
+      /* 관계별 단어 묶음 레이아웃 */
+      .relations-grid {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+
+      .relation-row {
+        display: flex;
+        align-items: flex-start;
+      }
+
+      .relation-label {
+        font-size: 11px;
+        font-weight: 700;
+        color: #868e96;
+        width: 50px;
+        padding-top: 5px;
+        flex-shrink: 0;
+      }
+
+      .chip-container {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        flex-grow: 1;
+      }
+
+      .chip {
+        font-size: 12px;
+        background: white;
+        border: 1px solid #e9ecef;
+        padding: 4px 10px;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: all 0.15s;
+        user-select: none;
+      }
+
+      /* 관계별 칩 색상 커스텀 (시각적 스캔 용이성 확보) */
+      .chip.syn {
+        border-color: #d0ebff;
+        color: #228be6;
+      } /* 유의어 */
+      .chip.ant {
+        border-color: #ffe3e3;
+        color: #fa5252;
+      } /* 반의어 */
+      .chip.hyper {
+        border-color: #e5dbff;
+        color: #7950f2;
+      } /* 상의어 */
+      .chip.hypo {
+        border-color: #e3fafc;
+        color: #1098ad;
+      } /* 하의어 */
+
+      .chip:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 2px 5px rgba(0, 0, 0, 0.05);
+      }
+
+      .chip:active {
+        transform: scale(0.95);
+      }
+
+      /* 토스트 알림 */
+      .toast {
+        position: fixed;
+        bottom: 30px;
+        left: 50%;
+        transform: translateX(-50%) translateY(100px);
+        background: #212529;
+        color: white;
+        padding: 12px 24px;
+        border-radius: 30px;
+        font-size: 14px;
+        box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+        opacity: 0;
+        transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        pointer-events: none;
+        z-index: 9999;
+      }
+
+      .toast.show {
+        transform: translateX(-50%) translateY(0);
+        opacity: 1;
+      }
+
+      .no-result {
+        text-align: center;
+        color: #adb5bd;
+        padding: 50px 0;
+        font-size: 15px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-container">
+      <div class="header">
+        <h1>단단: 단어와 단어</h1>
+        <p>동음이의어 · 다의어 · 상/하의어 완벽 지원</p>
+      </div>
+
+      <div class="search-box">
+        <input
+          type="text"
+          id="keyword"
+          placeholder="단어 또는 초성을 입력하세요 (예: ㅂ, 배)"
+          autocomplete="off"
+          autofocus
+        />
+      </div>
+
+      <div class="result-list" id="resultList">
+        <!-- 결과 렌더링 영역 -->
+      </div>
+    </div>
+
+    <div class="toast" id="toast">📋 단어가 복사되었습니다!</div>
+
+    <script>
+      let wordDatabase = [];
+
+      // 1. 새 구조의 JSON 데이터 로드
+      fetch("dandan_db.json")
+        .then((response) => response.json())
+        .then((data) => {
+          wordDatabase = data;
+          renderResults(wordDatabase);
+        })
+        .catch((err) => {
+          console.error("데이터 로드 실패. 서버 환경에서 열어주세요.", err);
+        });
+
+      // 초성 추출 함수
+      const CHOSUNG_LIST = [
+        "ㄱ",
+        "ㄲ",
+        "ㄴ",
+        "ㄷ",
+        "ㄸ",
+        "ㄹ",
+        "ㅁ",
+        "ㅂ",
+        "ㅃ",
+        "ㅅ",
+        "ㅆ",
+        "ㅇ",
+        "ㅈ",
+        "ㅉ",
+        "ㅊ",
+        "ㅋ",
+        "ㅌ",
+        "ㅍ",
+        "ㅎ",
+      ];
+      function getChosung(str) {
+        let result = "";
+        for (let i = 0; i < str.length; i++) {
+          let code = str.charCodeAt(i) - 44032;
+          if (code >= 0 && code <= 11172) {
+            result += CHOSUNG_LIST[Math.floor(code / 588)];
+          } else {
+            result += str.charAt(i);
+          }
+        }
+        return result;
+      }
+
+      // 2. 타이핑 즉시 실시간 필터링 (Everything 매커니즘)
+      document
+        .getElementById("keyword")
+        .addEventListener("input", function (e) {
+          const query = e.target.value.trim().toLowerCase();
+
+          if (query === "") {
+            renderResults(wordDatabase);
+            return;
+          }
+
+          const isChosungOnly = /^[ㄱ-ㅎ]+$/.test(query);
+
+          const filtered = wordDatabase.filter((item) => {
+            if (isChosungOnly) {
+              return (
+                item.chosung.includes(query) ||
+                getChosung(item.word).includes(query)
+              );
+            } else {
+              // 메인 단어 매칭 확인
+              if (item.word.includes(query)) return true;
+
+              // 뜻 내부의 유의어, 반의어, 상의어, 하의어 중 하나라도 매칭되는지 깊은 탐색(Deep Search)
+              return item.meanings.some(
+                (m) =>
+                  m.synonyms.some((s) => s.includes(query)) ||
+                  m.antonyms.some((a) => a.includes(query)) ||
+                  m.hypernyms.some((h) => h.includes(query)) ||
+                  m.hyponyms.some((hp) => hp.includes(query)),
+              );
+            }
+          });
+
+          renderResults(filtered);
+        });
+
+      // 3. 다중 구조(동음이의어/다의어) 화면 렌더링 함수
+      function renderResults(data) {
+        const listContainer = document.getElementById("resultList");
+        listContainer.innerHTML = "";
+
+        if (data.length === 0) {
+          listContainer.innerHTML =
+            '<div class="no-result">🔍 검색 결과가 없습니다.</div>';
+          return;
+        }
+
+        data.forEach((item) => {
+          // 단어 그룹 카드 생성 (글자가 같은 그룹)
+          const groupDiv = document.createElement("div");
+          groupDiv.className = "word-group";
+
+          // 동음이의어 번호가 있으면 표시
+          const homonymBadge = item.homonym_no
+            ? `<span class="homonym-badge">${item.homonym_no}</span>`
+            : "";
+
+          let meaningsHTML = "";
+
+          // 다의어(여러 뜻) 루프 돌며 데이터 바인딩
+          item.meanings.forEach((m) => {
+            // 각 관계별 칩 생성 함수
+            const createChips = (list, className) =>
+              list
+                .map(
+                  (w) =>
+                    `<div class="chip ${className}" onclick="copyToClipboard('${w}')">${w}</div>`,
+                )
+                .join("");
+
+            const syns = createChips(m.synonyms, "syn");
+            const ants = createChips(m.antonyms, "ant");
+            const hypers = createChips(m.hypernyms, "hyper");
+            const hypos = createChips(m.hyponyms, "hypo");
+
+            meaningsHTML += `
+                        <div class="meaning-block">
+                            <div class="definition-row">
+                                <span class="sense-no">${m.sense_no}.</span> ${m.definition}
+                                <span class="tag">${m.tag}</span>
+                            </div>
+                            <div class="relations-grid">
+                                ${syns ? `<div class="relation-row"><div class="relation-label">유의어</div><div class="chip-container">${syns}</div></div>` : ""}
+                                ${ants ? `<div class="relation-row"><div class="relation-label">반의어</div><div class="chip-container">${ants}</div></div>` : ""}
+                                ${hypers ? `<div class="relation-row"><div class="relation-label">상의어</div><div class="chip-container">${hypers}</div></div>` : ""}
+                                ${hypos ? `<div class="relation-row"><div class="relation-label">하의어</div><div class="chip-container">${hypos}</div></div>` : ""}
+                            </div>
+                        </div>
+                    `;
+          });
+
+          groupDiv.innerHTML = `
+                    <div class="word-title-row">
+                        <span class="main-word">${item.word}</span>
+                        ${homonymBadge}
+                    </div>
+                    ${meaningsHTML}
+                `;
+          listContainer.appendChild(groupDiv);
+        });
+      }
+
+      // 4. 클립보드 복사 시스템
+      function copyToClipboard(text) {
+        navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            const toast = document.getElementById("toast");
+            toast.innerText = `📋 '${text}' 복사 완료!`;
+            toast.classList.add("show");
+            setTimeout(() => toast.classList.remove("show"), 1200);
+          })
+          .catch((err) => console.error("복사 실패:", err));
+      }
+    </script>
+  </body>
+</html>
