@@ -1,7 +1,12 @@
 const { DatabaseSync } = require('node:sqlite')
+const { inflateSync } = require('node:zlib')
 const { createIndex, normalize, KIND } = require('./search')
 
+const FORMAT = 2 // build_db.py의 user_version
 const HYPO_LIMIT = 60
+const BACK_LIMIT = 200
+const BACK_KINDS = ['비슷한말', '반대말'] // build_db.py와 같은 순서
+const BODY = ['etym', 'pron', 'conj', 'region', 'pattern', 'grammar', 'usage', 'field', 'rel', 'hyper', 'proverb', 'idiom', 'history', 'norm']
 const NONSTANDARD = KIND.dialect | KIND.north | KIND.old
 
 /**
@@ -38,11 +43,8 @@ function addRieul(s) {
 /** data/dict.db를 열어 검색과 조회 함수를 돌려준다. */
 function openDict(file, legacy = []) {
   const db = new DatabaseSync(file, { readOnly: true })
-  const blob = (name) => {
-    const row = db.prepare('SELECT data FROM blob WHERE name=?').get(name)
-    if (!row) throw new Error('사전 파일이 예전 형식입니다. python build_db.py로 다시 만드세요.')
-    return row.data
-  }
+  if (db.prepare('PRAGMA user_version').get().user_version !== FORMAT) throw new Error('사전 파일이 예전 형식입니다. python build_db.py로 다시 만드세요.')
+  const blob = (name) => inflateSync(db.prepare('SELECT data FROM blob WHERE name=?').get(name).data)
   const text = (name) => Buffer.from(blob(name)).toString('utf8')
   const numbers = (name, Type) => { const b = blob(name); return new Type(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) }
   const index = createIndex({ keys: text('keys'), cho: text('cho'), kinds: blob('kinds'), poses: blob('poses') })
@@ -54,25 +56,70 @@ function openDict(file, legacy = []) {
 
   const eomi = new Set(text('eomi').split('\n'))
   const josa = new Set(text('josa').split('\n'))
-  const originSense = numbers('origin_sense', Uint32Array)
-  const originText = text('origins')
-  const none = new Uint8Array(originSense.length)
-  const originIndex = createIndex({ keys: originText, cho: originText, kinds: none, poses: none })
+  let origin // 한자·로마자를 처음 찾을 때 편다
+  const originIndex = () => {
+    if (origin) return origin
+    const keys = text('origins'), sense = numbers('origin_sense', Uint32Array), none = new Uint8Array(sense.length)
+    return (origin = { sense, search: createIndex({ keys, cho: keys, kinds: none, poses: none }).search })
+  }
   const firstSense = new Uint32Array(index.size)
   for (let i = senseWord.length - 1; i >= 0; i--) firstSense[senseWord[i]] = i
 
   const qForm = db.prepare('SELECT DISTINCT word_id AS id FROM form WHERE form=? AND stem<=? ORDER BY word_id LIMIT 3')
-  const qRow = db.prepare('SELECT id, word, origin, pos, kind, def, senses FROM word WHERE id=?')
   const qId = db.prepare('SELECT id FROM word WHERE word=?')
-  const qSenses = db.prepare('SELECT * FROM sense WHERE word_id=? ORDER BY id')
-  const qHit = db.prepare('SELECT word_id AS id, origin, pos, kind, substr(def, 1, 160) AS def FROM sense WHERE id=?')
-  const qUsage = db.prepare('SELECT usage FROM sense WHERE id=?')
-  const qBack = db.prepare('SELECT DISTINCT kind, origin, source AS word, source_origin FROM backrel WHERE word=? LIMIT 200')
-  // 그 뜻이 단어의 대표 뜻인 것부터: '그릇' 아래에 '복지'(다른 뜻으로 흔한 말)가 앞서지 않게 한다.
-  const qHypo = db.prepare(`SELECT w.word, s.origin, min(s.id) FROM sense s JOIN word w ON w.id=s.word_id
-    WHERE s.hyper=? AND s.hyper<>'' GROUP BY w.id ORDER BY s.id > (SELECT min(id) FROM sense WHERE word_id=w.id), s.kind>1, w.id`)
+  const qBack = db.prepare('SELECT sense_id AS s, kind, origin FROM backrel WHERE word_id=? ORDER BY sense_id')
+  const qHypo = db.prepare('SELECT sense_id AS s FROM hyper WHERE word_id=? ORDER BY sense_id')
   const qDef = db.prepare('SELECT rowid AS id FROM def_fts WHERE def_fts MATCH ? ORDER BY rowid')
   const qLine = db.prepare('SELECT rowid AS id FROM usage_fts WHERE usage_fts MATCH ? ORDER BY rowid')
+
+  /** 압축 묶음에서 뜻 하나의 열들을 꺼내는 함수. 이웃한 뜻을 이어 읽으므로 마지막 묶음만 기억한다. */
+  function unpacker(table) {
+    const q = db.prepare(`SELECT id, data FROM ${table} WHERE id<=? ORDER BY id DESC LIMIT 1`)
+    let first = 0, rows = []
+    return (s) => {
+      if (s < first || s >= first + rows.length) {
+        const pack = q.get(s)
+        first = pack.id
+        rows = inflateSync(pack.data).toString('utf8').split('\x1e')
+      }
+      return rows[s - first].split('\x1f')
+    }
+  }
+  const headOf = unpacker('head'), bodyOf = unpacker('body')
+
+  /** 목록 한 줄: 단어와 그 뜻 하나 */
+  function rowOf(s) {
+    const [, pos, word, origin, def] = headOf(s)
+    return { id: senseWord[s], word, origin, pos, kind: senseKind[s], def: def.slice(0, 160) }
+  }
+
+  function sensesOf(id) {
+    const out = []
+    for (let s = firstSense[id]; senseWord[s] === id; s++) {
+      const [grp, pos, , origin, def] = headOf(s), body = bodyOf(s)
+      out.push({ grp: +grp, pos, kind: senseKind[s], origin, def, ...Object.fromEntries(BODY.map((k, i) => [k, body[i]])) })
+    }
+    return out
+  }
+
+  /** 풀이에서 이 단어를 비슷한말·반대말로 든 단어들 */
+  function backOf(id) {
+    const out = new Map()
+    for (const { s, kind, origin } of qBack.all(id)) {
+      const [, , word, source_origin] = headOf(s)
+      out.set([kind, origin, senseWord[s], source_origin].join('\n'), { id: senseWord[s], kind: BACK_KINDS[kind], origin, word, source_origin })
+      if (out.size === BACK_LIMIT) break
+    }
+    return [...out.values()].filter((b) => b.id !== id)
+  }
+
+  /** 하의어의 뜻 번호. 그 뜻이 단어의 대표 뜻인 것부터: '그릇' 아래에 '복지'(다른 뜻으로 흔한 말)가 앞서지 않게 한다. */
+  function hypoOf(id) {
+    const first = new Map()
+    for (const { s } of qHypo.all(id)) if (!first.has(senseWord[s])) first.set(senseWord[s], s)
+    const rank = (s) => (s > firstSense[senseWord[s]]) * 2 + (senseKind[s] > 1)
+    return [...first.values()].sort((a, b) => rank(a) - rank(b) || a - b)
+  }
 
   /** '먹었다', '예뻐', '회사에서'의 원래 단어 id들. 표제어에 있는 글자면 활용형이 꼭 맞거나 원형이 더 흔할 때만 찾는다. */
   function lemmas(q) {
@@ -112,8 +159,9 @@ function openDict(file, legacy = []) {
   /** 한자·로마자로 찾기. 표제어 글자에 있는 것 다음에 원어가 맞는 뜻을 잇는다. */
   function searchOrigin(query, opt) {
     const seen = new Map(Array.from(index.search(query, opt), (id) => [id, firstSense[id]]))
-    for (const at of originIndex.search(query, { mode: opt.mode })) {
-      const s = originSense[at]
+    const { sense, search } = originIndex()
+    for (const at of search(query, { mode: opt.mode })) {
+      const s = sense[at]
       if (!seen.has(senseWord[s]) && sensePasses(s, opt.kind, opt.pos)) seen.set(senseWord[s], s)
     }
     return { ids: Uint32Array.from(seen.keys()), hits: Uint32Array.from(seen.values()) }
@@ -166,21 +214,21 @@ function openDict(file, legacy = []) {
       return searchWord(query, opt)
     },
     rows: (ids, hits, lines) => ids.map((id, i) => {
-      if (!hits) return qRow.get(id)
-      const line = lines && qUsage.get(usageSense[hits[i]]).usage.split('\n')[usageLine[hits[i]]]
-      return { ...qRow.get(id), ...qHit.get(lines ? usageSense[hits[i]] : hits[i]), ...(lines && { line }) }
+      if (!lines) return rowOf(hits ? hits[i] : firstSense[id])
+      const s = usageSense[hits[i]]
+      return { ...rowOf(s), line: bodyOf(s)[BODY.indexOf('usage')].split('\n')[usageLine[hits[i]]] }
     }),
     idOf,
     detail(id) {
-      const row = qRow.get(id)
-      if (!row) return null
-      const senses = qSenses.all(id)
-      const hypo = qHypo.all(row.word)
+      if (!(id >= 0 && id < index.size)) return null
+      const row = rowOf(firstSense[id])
+      const senses = sensesOf(id)
+      const hypo = hypoOf(id)
       return {
         ...row,
         senses,
-        back: assignBack(senses, qBack.all(row.word).filter((b) => b.word !== row.word)),
-        hypo: hypo.slice(0, HYPO_LIMIT),
+        back: assignBack(senses, backOf(id)),
+        hypo: hypo.slice(0, HYPO_LIMIT).map((s) => { const [, , word, origin] = headOf(s); return { word, origin } }),
         hypoCount: hypo.length,
         // 뜻 묶음이 여럿이면 어느 뜻의 하의어인지 알 수 없다.
         hypoUnsure: new Set(senses.filter((s) => !(s.kind & NONSTANDARD) && s.pos === '명사').map((s) => s.grp)).size > 1,

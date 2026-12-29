@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import time
+import zlib
 from array import array
 from collections import defaultdict
 from html import unescape
@@ -184,6 +185,33 @@ def read_xls(path):
     return rows
 
 
+BACK_KINDS = ("비슷한말", "반대말")
+
+
+class Packer:
+    """뜻 번호 순으로 받은 행을 size 바이트쯤씩 묶어 압축해 넣는다. 열은 \\x1f, 행은 \\x1e로 나눈다."""
+
+    def __init__(self, db, table, size):
+        self.db, self.table, self.size = db, table, size
+        self.first, self.rows, self.bytes = 0, [], 0
+
+    def add(self, sid, columns):
+        row = "\x1f".join(columns)
+        assert row.count("\x1f") == len(columns) - 1 and "\x1e" not in row
+        if not self.rows:
+            self.first = sid
+        self.rows.append(row)
+        self.bytes += len(row.encode())
+        if self.bytes >= self.size:
+            self.flush()
+
+    def flush(self):
+        if self.rows:
+            self.db.execute(f"INSERT INTO {self.table} VALUES(?,?)",
+                            (self.first, zlib.compress("\x1e".join(self.rows).encode(), 9)))
+        self.rows, self.bytes = [], 0
+
+
 def main():
     src = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SRC
     files = sorted(str(p) for p in src.glob("*.xls"))
@@ -249,25 +277,26 @@ def main():
     db = sqlite3.connect(tmp)
     db.executescript("""
         PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA page_size=8192;
-        CREATE TABLE word(id INTEGER PRIMARY KEY, word TEXT, origin TEXT, pos TEXT, kind INT, def TEXT, senses INT);
-        CREATE TABLE sense(id INTEGER PRIMARY KEY, word_id INT, grp INT, pos TEXT, kind INT, origin TEXT, etym TEXT,
-            pron TEXT, conj TEXT, def TEXT, region TEXT, pattern TEXT, grammar TEXT, usage TEXT, field TEXT,
-            rel TEXT, hyper TEXT, proverb TEXT, idiom TEXT, history TEXT, norm TEXT);
-        CREATE TABLE backrel(word TEXT, origin TEXT, kind TEXT, source TEXT, source_origin TEXT);
+        PRAGMA user_version=2;  -- 구조를 바꾸면 dict.js의 FORMAT과 함께 올린다
+        CREATE TABLE word(word TEXT PRIMARY KEY, id INT) WITHOUT ROWID;
+        CREATE TABLE head(id INTEGER PRIMARY KEY, data BLOB);  -- 목록에 보이는 열. id는 묶음의 첫 뜻 번호
+        CREATE TABLE body(id INTEGER PRIMARY KEY, data BLOB);  -- 상세에서만 보는 열
+        CREATE TABLE hyper(word_id INT, sense_id INT, PRIMARY KEY(word_id, sense_id)) WITHOUT ROWID;
+        CREATE TABLE backrel(word_id INT, sense_id INT, kind INT, origin TEXT,
+            PRIMARY KEY(word_id, sense_id, kind, origin)) WITHOUT ROWID;
         CREATE TABLE form(form TEXT, stem INT, word_id INT, PRIMARY KEY(form, stem, word_id)) WITHOUT ROWID;
         CREATE TABLE blob(name TEXT PRIMARY KEY, data BLOB);
-        CREATE VIRTUAL TABLE def_fts USING fts5(def, content='', detail=none, prefix='1 2 3');
-        CREATE VIRTUAL TABLE usage_fts USING fts5(line, content='', detail=none, prefix='1 2 3');
+        CREATE VIRTUAL TABLE def_fts USING fts5(def, content='', detail=none, columnsize=0);
+        CREATE VIRTUAL TABLE usage_fts USING fts5(line, content='', detail=none, columnsize=0);
     """)
     keys, kinds, poses, sense_word = [], bytearray(), bytearray(), array("I")
     sense_kind, sense_pos = bytearray(), bytearray()
     origins, origin_sense = [], array("I")  # 한자·로마자 검색용: 뜻 묶음의 원어와 첫 뜻 번호
     usage_sense, usage_line = array("I"), array("H")  # 용례 문장 번호 -> 뜻 번호, 그 뜻에서 몇 번째 줄
+    heads, bodies = Packer(db, "head", 4096), Packer(db, "body", 16384)
     sid = 0
     for wid, (_, _, word, groups, everyday) in enumerate(ranked):
-        first = groups[0][0]
-        kind_mask, pos_mask, n = COMMON if everyday else 0, 0, 0
-        sense_rows, back = [], []
+        kind_mask, pos_mask = COMMON if everyday else 0, 0
         for g, group in enumerate(groups):
             if group[0][2]["원어"]:
                 origins.append(search_key(group[0][2]["원어"]).replace("^", ""))
@@ -276,12 +305,17 @@ def main():
                 pos = pos_label(r["구성 단위"], r["품사"])
                 kind_mask |= kind
                 pos_mask |= pos_bits(r["품사"])
-                sense_rows.append((sid, wid, g, pos, kind, r["원어"], r["어원"], r["발음"], r["활용"], r["뜻풀이"],
-                                   r["방언 지역"], r["문형"], r["문법"], r["용례"], r["전문 분야"].strip("『』"),
-                                   r["관련 어휘"],
-                                   hypernym(word, r["뜻풀이"], plain_nouns) if r["품사"] == "명사" and kind in (COMMON, TERM) else "",
-                                   r["속담"], r["관용구"], r["역사 정보"], r["규범 정보"]))
-                back += [(w, h, k, word, r["원어"]) for k, w, h in relations(r["관련 어휘"]) if k in ("비슷한말", "반대말")]
+                hyper = hypernym(word, r["뜻풀이"], plain_nouns) if r["품사"] == "명사" and kind in (COMMON, TERM) else ""
+                heads.add(sid, (str(g), pos, word, r["원어"], r["뜻풀이"]))
+                bodies.add(sid, (r["어원"], r["발음"], r["활용"], r["방언 지역"], r["문형"], r["문법"], r["용례"],
+                                 r["전문 분야"].strip("『』"), r["관련 어휘"], hyper, r["속담"], r["관용구"],
+                                 r["역사 정보"], r["규범 정보"]))
+                db.execute("INSERT INTO def_fts(rowid, def) VALUES(?,?)", (sid, r["뜻풀이"]))
+                if hyper:
+                    db.execute("INSERT INTO hyper VALUES(?,?)", (id_of[hyper], sid))
+                db.executemany("INSERT OR IGNORE INTO backrel VALUES(?,?,?,?)", (
+                    (id_of[w], sid, BACK_KINDS.index(k), h) for k, w, h in relations(r["관련 어휘"])
+                    if k in BACK_KINDS and w in id_of))
                 if kind not in (OLD, DIALECT):
                     for at, line in enumerate(r["용례"].split("\n")):
                         if line and not line.startswith(("원문 ", "번역 ")):
@@ -292,19 +326,15 @@ def main():
                 sense_kind.append(kind)
                 sense_pos.append(pos_bits(r["품사"]))
                 sid += 1
-                n += 1
-        db.execute("INSERT INTO word VALUES(?,?,?,?,?,?,?)",
-                   (wid, word, first[2]["원어"], pos_label(first[2]["구성 단위"], first[2]["품사"]), first[1],
-                    first[2]["뜻풀이"][:160], n))
-        db.executemany(f"INSERT INTO sense VALUES({','.join('?' * 21)})", sense_rows)
-        db.executemany("INSERT INTO def_fts(rowid, def) VALUES(?,?)", ((s[0], s[9]) for s in sense_rows))
-        db.executemany("INSERT INTO backrel VALUES(?,?,?,?,?)", back)
         keys.append(search_key(word) or word)
         kinds.append(kind_mask)
         poses.append(pos_mask)
         if wid % 50000 == 0:
             print(f"\r쓰는 중 {wid:,}/{len(ranked):,}", end="", flush=True)
 
+    heads.flush()
+    bodies.flush()
+    db.executemany("INSERT INTO word VALUES(?,?)", sorted(id_of.items()))
     db.executemany("INSERT OR IGNORE INTO form VALUES(?,?,?)", (
         (form, stem, id_of[w]) for w, conj in verbs.items() for form, stem in inflections(w, conj)))
 
@@ -312,23 +342,20 @@ def main():
     if sys.byteorder == "big":
         for numbers in (sense_word, usage_sense, usage_line, origin_sense):
             numbers.byteswap()
-    db.executemany("INSERT INTO blob VALUES(?,?)", [
+    db.executemany("INSERT INTO blob VALUES(?,?)", ((name, zlib.compress(data, 9)) for name, data in [
         ("keys", text.encode()), ("cho", chosung(text).encode()),
         ("kinds", bytes(kinds)), ("poses", bytes(poses)), ("sense_word", sense_word.tobytes()),
         ("sense_kind", bytes(sense_kind)), ("sense_pos", bytes(sense_pos)),
         ("usage_sense", usage_sense.tobytes()), ("usage_line", usage_line.tobytes()),
         ("origins", "\n".join(origins).encode()), ("origin_sense", origin_sense.tobytes()),
-        ("eomi", "\n".join(sorted(EOMI)).encode()), ("josa", "\n".join(sorted(JOSA)).encode())])
+        ("eomi", "\n".join(sorted(EOMI)).encode()), ("josa", "\n".join(sorted(JOSA)).encode())]))
     db.executescript("""
-        CREATE INDEX word_word ON word(word);
-        CREATE INDEX sense_wid ON sense(word_id);
-        CREATE INDEX backrel_word ON backrel(word);
-        CREATE INDEX sense_hyper ON sense(hyper) WHERE hyper <> '';
         INSERT INTO usage_fts(usage_fts) VALUES('optimize');
         INSERT INTO def_fts(def_fts) VALUES('optimize');
     """)
-    assert db.execute("SELECT count(*) FROM sense").fetchone()[0] == total, "뜻 개수가 원본과 다릅니다"
+    assert sid == total, "뜻 개수가 원본과 다릅니다"
     db.commit()
+    db.execute("VACUUM")
     db.close()
     os.replace(tmp, OUT)
     print(f"\n완료: 단어 {len(ranked):,}개, 뜻 {total:,}개, {OUT.stat().st_size / 1e6:.0f}MB, {time.time() - t0:.0f}초")

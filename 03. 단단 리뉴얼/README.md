@@ -23,7 +23,7 @@
 
 ## 사전 다시 만들기
 
-`data/dict.db`(약 850MB)는 git에 올리지 않습니다. 우리말샘에서 받은 `.xls` 묶음으로 만듭니다.
+`data/dict.db`(약 290MB)는 git에 올리지 않습니다. 우리말샘에서 받은 `.xls` 묶음으로 만듭니다.
 
     pip install xlrd
     python build_db.py "엑셀 폴더"
