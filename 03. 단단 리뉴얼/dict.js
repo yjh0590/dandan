@@ -28,6 +28,9 @@ function assignBack(senses, back) {
   return { byGroup, unsure }
 }
 
+// 받침 ㄴㄹㅁㅂ 뒤에 오는 어미: 합니다, 한다, 갈게요, 볼수록
+const AFTER_FINAL = /^(니다|니까|시다|다|다고|다는|다면|데|데요|게|게요|까|까요|래|래요|수록)?$/
+
 /** 마지막 글자의 받침이 finals 중 하나면 뗀 글을, 아니면 null을 돌려준다. */
 function dropFinal(s, finals) {
   const code = s.charCodeAt(s.length - 1) - 0xac00
@@ -65,7 +68,7 @@ function openDict(file, legacy = []) {
   const firstSense = new Uint32Array(index.size)
   for (let i = senseWord.length - 1; i >= 0; i--) firstSense[senseWord[i]] = i
 
-  const qForm = db.prepare('SELECT DISTINCT word_id AS id FROM form WHERE form=? AND stem<=? ORDER BY word_id LIMIT 3')
+  const qForm = db.prepare('SELECT DISTINCT word_id AS id FROM form WHERE form=? AND stem<=? ORDER BY word_id LIMIT 5')
   const qId = db.prepare('SELECT id FROM word WHERE word=?')
   const qBack = db.prepare('SELECT sense_id AS s, kind, origin FROM backrel WHERE word_id=? ORDER BY sense_id')
   const qHypo = db.prepare('SELECT sense_id AS s FROM hyper WHERE word_id=? ORDER BY sense_id')
@@ -123,23 +126,25 @@ function openDict(file, legacy = []) {
 
   /** '먹었다', '예뻐', '회사에서'의 원래 단어 id들. 표제어에 있는 글자면 활용형이 꼭 맞거나 원형이 더 흔할 때만 찾는다. */
   function lemmas(q) {
-    if (!/^[가-힣]{2,}$/.test(q)) return []
+    if (!/^[가-힣]+$/.test(q)) return []
     const forms = (s, stem) => (s ? qForm.all(s, stem).map((r) => r.id) : [])
     const whole = forms(q, 0)
-    if (whole.length) return whole
+    if (whole.length || q.length === 1) return whole
     const exact = idOf(q)
     const found = new Set()
     for (let i = q.length; i > 0; i--) {
       const head = q.slice(0, i), tail = q.slice(i)
       const ids = [
-        ...(!tail || eomi.has(tail) ? forms(head, 1) : []),
+        ...(!tail || eomi.has(tail) || tail === '에요' ? forms(head, 1) : []),
         ...forms(dropFinal(head, [20]), 0), // 먹었(다) -> 먹어
-        ...(!tail || /^(니다|니까|시다)$/.test(tail) ? forms(dropFinal(head, [4, 8, 16, 17]), 1) : []), // 예쁜, 합(니다)
+        ...(AFTER_FINAL.test(tail) ? forms(dropFinal(head, [4, 8, 16, 17]), 1) : []), // 예쁜, 합(니다)
         ...(/^(는|는데|니|니까|세요)$/.test(tail) ? forms(addRieul(head), 1) : []), // 아(는) -> 알다
         ...(exact === null && (josa.has(tail) || /^(입니다|이에요|예요)$/.test(tail)) ? [idOf(head)] : []),
       ]
       for (const id of ids) if (id !== null && (exact === null || id < exact)) found.add(id)
     }
+    const polite = !found.size && exact === null && q.match(/^(.+?)으?[시셔셨신실십]/) // 오셨어요 -> 오
+    if (polite) for (const id of [...forms(polite[1], 1), ...forms(addRieul(polite[1]), 1)]) found.add(id)
     return [...found].sort((a, b) => a - b).slice(0, 5) // '가는'은 가다도 가늘다도 된다: 흔한 말부터
   }
 

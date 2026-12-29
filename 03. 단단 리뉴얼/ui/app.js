@@ -353,7 +353,13 @@ async function renderReview() {
   const id = await api.idOf(word)
   const d = id === null ? null : await api.detail(id)
   if (view !== 'review') return
-  const answer = async (known) => { await api.review(word, known); renderReview() }
+  let answered = false
+  const answer = async (known) => {
+    if (answered) return // 연타로 두 번 채점하지 않는다
+    answered = true
+    await api.review(word, known)
+    renderReview()
+  }
   const actions = el('div', { className: 'more' })
   const card = el('div', { className: 'card' }, el('p', { className: 'meta' }, `남은 단어 ${words.length}개`), el('h2', { className: posClass(d?.pos ?? '') }, word), actions)
   const show = el('button', { className: 'btn', onclick: () => {
@@ -366,6 +372,9 @@ async function renderReview() {
   box.replaceChildren(card)
   show.focus()
 }
+
+// Enter를 길게 눌러 카드가 저절로 넘어가지 않게 한다.
+$('review').addEventListener('keydown', (e) => { if (e.repeat && e.key === 'Enter') e.preventDefault() })
 
 // ── 화면 전환과 입력 ───────────────────────────────────────
 function setView(name) {

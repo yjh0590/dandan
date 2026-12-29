@@ -235,6 +235,7 @@ def main():
     vocab = load_vocab(VOCAB)
     standard = {w for w in base if any(s[1] in (COMMON, TERM, PROPER) for s in words[w])}
     nouns, pronouns, verbs = set(), set(), {}
+    conjs = set()  # 활용형 검색용: '걷다'의 걸어와 걷어를 모두 담는다
     for w in base:
         for _, kind, r in words[w]:
             if kind in (COMMON, TERM, PROPER):
@@ -245,6 +246,7 @@ def main():
                     pronouns.add(w)
                 if pos_bits(pos) & (VERB | ADJ) and w.endswith("다") and len(w) > 1 and kind != PROPER:
                     verbs.setdefault(w, r["활용"])
+                    conjs.add((w, r["활용"]))
     lemma = Lemmatizer(nouns, pronouns, verbs)
     uses = count_uses((line for w in base for _, kind, r in words[w] if kind != OLD and r["용례"]
                        for line in usage_lines(r["용례"], kind == DIALECT)), lemma, vocab.keys())
@@ -336,7 +338,7 @@ def main():
     bodies.flush()
     db.executemany("INSERT INTO word VALUES(?,?)", sorted(id_of.items()))
     db.executemany("INSERT OR IGNORE INTO form VALUES(?,?,?)", (
-        (form, stem, id_of[w]) for w, conj in verbs.items() for form, stem in inflections(w, conj)))
+        (form, stem, id_of[w]) for w, conj in conjs for form, stem in inflections(w, conj)))
 
     text = "\n".join(keys)
     if sys.byteorder == "big":
