@@ -43,8 +43,6 @@ function start() {
     idOf: (word) => dict.idOf(String(word)),
     copy: (text) => clipboard.writeText(String(text)),
     toggleSaved: (word) => store.toggle(String(word)),
-    due: () => ({ words: store.due(), next: store.nextDue() }),
-    review: (word, known) => store.review(String(word), !!known),
     getDense: () => store.get('dense', true),
     setDense: (on) => store.set('dense', !!on),
     getPin: () => store.get('pin', false),

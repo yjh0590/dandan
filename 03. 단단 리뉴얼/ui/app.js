@@ -338,44 +338,6 @@ function find(word, mode) {
   setView('dict')
 }
 
-// ── 복습 ─────────────────────────────────────────────────
-async function renderReview() {
-  const { words, next } = await api.due()
-  if (view !== 'review') return
-  const box = $('review')
-  if (!words.length) {
-    const text = next
-      ? `지금 복습할 단어가 없습니다. 다음 복습은 ${new Date(next).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })}입니다.`
-      : '저장한 단어가 없습니다. 사전에서 단어를 저장하면 여기에서 복습할 수 있습니다.'
-    return box.replaceChildren(el('p', { className: 'empty' }, text))
-  }
-  const word = words[0]
-  const id = await api.idOf(word)
-  const d = id === null ? null : await api.detail(id)
-  if (view !== 'review') return
-  let answered = false
-  const answer = async (known) => {
-    if (answered) return // 연타로 두 번 채점하지 않는다
-    answered = true
-    await api.review(word, known)
-    renderReview()
-  }
-  const actions = el('div', { className: 'more' })
-  const card = el('div', { className: 'card' }, el('p', { className: 'meta' }, `남은 단어 ${words.length}개`), el('h2', { className: posClass(d?.pos ?? '') }, word), actions)
-  const show = el('button', { className: 'btn', onclick: () => {
-    actions.before(el('ol', {}, ...(d?.senses ?? []).slice(0, 6).map((s) => el('li', {}, s.def))))
-    const yes = el('button', { className: 'btn', onclick: () => answer(true) }, '알아요')
-    actions.replaceChildren(el('button', { className: 'btn', onclick: () => answer(false) }, '몰라요'), yes)
-    yes.focus()
-  } }, '뜻 보기')
-  actions.append(show)
-  box.replaceChildren(card)
-  show.focus()
-}
-
-// Enter를 길게 눌러 카드가 저절로 넘어가지 않게 한다.
-$('review').addEventListener('keydown', (e) => { if (e.repeat && e.key === 'Enter') e.preventDefault() })
-
 // ── 화면 전환과 입력 ───────────────────────────────────────
 function setView(name) {
   view = name
@@ -383,11 +345,9 @@ function setView(name) {
     if (b.dataset.view === name) b.setAttribute('aria-current', 'page')
     else b.removeAttribute('aria-current')
   }
-  browse.hidden = name === 'review'
-  $('review').hidden = name !== 'review'
   browse.classList.remove('open')
-  if (name === 'review') renderReview()
-  else { runSearch(); q.focus() }
+  runSearch()
+  q.focus()
 }
 for (const b of document.querySelectorAll('nav button')) {
   b.addEventListener('click', () => { q.value = ''; setView(b.dataset.view) })
@@ -433,8 +393,8 @@ q.addEventListener('keydown', (e) => {
 addEventListener('keydown', (e) => {
   if (e.defaultPrevented) return
   // 한글 조합 중에는 key가 'Process'라서 code로 본다.
-  if (e.ctrlKey && e.code === 'KeyF') { e.preventDefault(); if (view === 'review') setView('dict'); browse.classList.remove('open'); q.focus(); q.select() }
-  else if (e.ctrlKey && e.code === 'KeyD') { e.preventDefault(); if (view !== 'review' && !e.repeat) toggleSaved() }
+  if (e.ctrlKey && e.code === 'KeyF') { e.preventDefault(); browse.classList.remove('open'); q.focus(); q.select() }
+  else if (e.ctrlKey && e.code === 'KeyD') { e.preventDefault(); if (!e.repeat) toggleSaved() }
   else if (e.altKey && e.code === 'ArrowLeft') { e.preventDefault(); back() }
   else if (e.key === 'Escape' && browse.classList.contains('open')) { browse.classList.remove('open'); q.focus() }
 })
