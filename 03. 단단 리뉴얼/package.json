@@ -10,6 +10,6 @@
     "build:db": "python build_db.py"
   },
   "devDependencies": {
-    "electron": "^42.2.0"
+    "electron": "^45.8.2"
   }
 }

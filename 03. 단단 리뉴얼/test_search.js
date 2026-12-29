@@ -44,6 +44,13 @@ if (fs.existsSync(file)) {
   const { ids, hits } = dict.search('도전', { mode: 'def' })
   assert(dict.rows([...ids], hits).slice(0, 50).every((r) => r.def.length === 160 || r.def.includes('도전')))
   const id = (w) => dict.idOf(w)
+  const top = (q, n = 1, o = {}) => { const r = dict.search(q, o); return dict.rows([...r.ids.slice(0, n)], r.hits?.slice(0, n)).map((x) => x.word) }
+  for (const [q, w] of Object.entries({ 감사합니다: '감사하다', 먹었다: '먹다', 예뻐: '예쁘다', 했습니다: '하다', 예쁜: '예쁘다', 회사에서: '회사', 사람들: '사람', 들었어요: '듣다', 친구랑: '친구', 가는: '가다', 아는: '알다', 학생입니다: '학생', 도전: '도전', 가지: '가지', 挑戰: '도전', dna: '디엔에이', Computer: '컴퓨터' })) assert.equal(top(q)[0], w, `${q} ${top(q, 4)}`)
+  assert(top('위해', 2).includes('위하다') && top('추운', 2).includes('춥다'))
+  assert(!top('사람', 4).includes('사르다'))
+  assert.equal(dict.rows([id('도전')], [dict.search('稻田').hits[dict.search('稻田').ids.indexOf(id('도전'))]])[0].origin, '稻田')
+  for (const w of ['팀', '볼펜', '비닐', '댐', '쇼', '미터', '인도', '육', '이롭다']) assert(!(dict.rows([id(w)])[0].kind & 56), w)
+  for (const [w, o] of [['전기', '전자'], ['배', '물 위'], ['약', '대강']]) assert(dict.rows([id(w)])[0].def.includes(o), w)
   for (const [w, max] of Object.entries({ 회사: 1000, 컴퓨터: 3000, 인터넷: 3000, 스마트폰: 10000, 휴대폰: 10000, 협업: 20000 })) assert(id(w) < max, `${w} ${id(w)}`)
   assert(dict.search('컴퓨터', { kind: KIND.common }).ids[0] === id('컴퓨터') && dict.search('컴퓨터', { kind: KIND.term }).ids[0] === id('컴퓨터'))
   assert(dict.search('도전적', { pos: 1 }).ids[0] === id('도전적'))

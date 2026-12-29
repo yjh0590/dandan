@@ -102,7 +102,7 @@ function createIndex({ keys, cho, kinds, poses }) {
     return Uint32Array.from([...ids, ...run(split, opt).filter((id) => !seen.has(id))])
   }
 
-  return { search, passes, size: n }
+  return { search, passes, isExact, size: n }
 }
 
 module.exports = { createIndex, normalize, splitLast, KIND, POS }

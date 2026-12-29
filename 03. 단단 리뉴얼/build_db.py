@@ -16,7 +16,7 @@ from multiprocessing import Pool
 from pathlib import Path
 from urllib.parse import unquote
 
-from rank import COMMON_USES, Lemmatizer, count_uses, load_vocab, order_groups, usage_lines, word_score
+from rank import COMMON_USES, EOMI, JOSA, Lemmatizer, count_uses, inflections, load_vocab, order_groups, usage_lines, word_score
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_SRC = HERE.parent / "02. 단어장(단단)" / "korean_words.xlsx"
@@ -55,6 +55,10 @@ def latex(match):
 
 
 def plain(text):
+    if "sense_no" in text:
+        text = re.sub(r"(?<=[가-힣])_", "", re.sub(r"(?:&lt;|<)?sense_no(?:&gt;|>)(?:\d+(?:&lt;|<)/sense_no(?:&gt;|>)?)?", "", text))
+    if re.search(r"&lt;/?su[bp]&gt;", text):  # 태그가 글자로 적힌 원본
+        text = re.sub(r"&lt;(/?su[bp])&gt;", r"<\1>", text)
     if "<" in text:
         text = IMG.sub(latex, text)
         text = re.sub(r"<sub>([^<]*)</sub>", lambda m: script(m[1], SUB, ""), text)
@@ -213,8 +217,9 @@ def main():
                     pronouns.add(w)
                 if pos_bits(pos) & (VERB | ADJ) and w.endswith("다") and len(w) > 1 and kind != PROPER:
                     verbs.setdefault(w, r["활용"])
+    lemma = Lemmatizer(nouns, pronouns, verbs)
     uses = count_uses((line for w in base for _, kind, r in words[w] if kind != OLD and r["용례"]
-                       for line in usage_lines(r["용례"], kind == DIALECT)), Lemmatizer(nouns, pronouns, verbs))
+                       for line in usage_lines(r["용례"], kind == DIALECT)), lemma, vocab.keys())
     print(f"용례에서 단어 {sum(uses.values()):,}번을 셌습니다 ({time.time() - t0:.0f}초)")
     plain_nouns = {w for w in standard if any(s[2]["품사"] == "명사" and s[1] in (COMMON, TERM) for s in words[w])}
 
@@ -227,13 +232,16 @@ def main():
             groups[s[2]["원어"], s[2]["어원"], s[1] in (DIALECT, NORTH, OLD)].append(s)
         ordered = sorted(groups.values(), key=lambda g: (-max(s[0] for s in g), g[0][2]["의미 번호"]))
         for g in ordered:
-            g.sort(key=lambda s: s[2]["의미 번호"])
-        ordered = [ordered[j] for j in order_groups([g[0][2]["원어"] for g in ordered], entries)]
+            g.sort(key=lambda s: (s[1] != COMMON and not s[2]["용례"], s[2]["의미 번호"]))  # 용례 없는 전문 뜻은 뒤로
+        ordered = [ordered[j] for j in order_groups(
+            [(g[0][2]["원어"], g[0][1] not in (DIALECT, NORTH, OLD), " ".join(s[2]["뜻풀이"] + s[2]["용례"] for s in g))
+             for g in ordered], entries)] if entries else ordered
         grammar = all(s[2]["품사"] in ("조사", "어미", "접사") for s in senses)
         everyday = bool(entries) or (word in standard and uses[word] >= COMMON_USES)
         ranked.append((-word_score(uses[word], i, entries, grammar), i, word, ordered, everyday))
     words.clear()
     ranked.sort(key=lambda x: x[:2])
+    id_of = {r[2]: i for i, r in enumerate(ranked)}
 
     OUT.parent.mkdir(exist_ok=True)
     tmp = OUT.with_suffix(".tmp")
@@ -246,12 +254,14 @@ def main():
             pron TEXT, conj TEXT, def TEXT, region TEXT, pattern TEXT, grammar TEXT, usage TEXT, field TEXT,
             rel TEXT, hyper TEXT, proverb TEXT, idiom TEXT, history TEXT, norm TEXT);
         CREATE TABLE backrel(word TEXT, origin TEXT, kind TEXT, source TEXT, source_origin TEXT);
+        CREATE TABLE form(form TEXT, stem INT, word_id INT, PRIMARY KEY(form, stem, word_id)) WITHOUT ROWID;
         CREATE TABLE blob(name TEXT PRIMARY KEY, data BLOB);
         CREATE VIRTUAL TABLE def_fts USING fts5(def, content='', detail=none, prefix='1 2 3');
         CREATE VIRTUAL TABLE usage_fts USING fts5(line, content='', detail=none, prefix='1 2 3');
     """)
     keys, kinds, poses, sense_word = [], bytearray(), bytearray(), array("I")
     sense_kind, sense_pos = bytearray(), bytearray()
+    origins, origin_sense = [], array("I")  # 한자·로마자 검색용: 뜻 묶음의 원어와 첫 뜻 번호
     usage_sense, usage_line = array("I"), array("H")  # 용례 문장 번호 -> 뜻 번호, 그 뜻에서 몇 번째 줄
     sid = 0
     for wid, (_, _, word, groups, everyday) in enumerate(ranked):
@@ -259,6 +269,9 @@ def main():
         kind_mask, pos_mask, n = COMMON if everyday else 0, 0, 0
         sense_rows, back = [], []
         for g, group in enumerate(groups):
+            if group[0][2]["원어"]:
+                origins.append(search_key(group[0][2]["원어"]).replace("^", ""))
+                origin_sense.append(sid)
             for _, kind, r in group:
                 pos = pos_label(r["구성 단위"], r["품사"])
                 kind_mask |= kind
@@ -292,15 +305,20 @@ def main():
         if wid % 50000 == 0:
             print(f"\r쓰는 중 {wid:,}/{len(ranked):,}", end="", flush=True)
 
+    db.executemany("INSERT OR IGNORE INTO form VALUES(?,?,?)", (
+        (form, stem, id_of[w]) for w, conj in verbs.items() for form, stem in inflections(w, conj)))
+
     text = "\n".join(keys)
     if sys.byteorder == "big":
-        for numbers in (sense_word, usage_sense, usage_line):
+        for numbers in (sense_word, usage_sense, usage_line, origin_sense):
             numbers.byteswap()
     db.executemany("INSERT INTO blob VALUES(?,?)", [
         ("keys", text.encode()), ("cho", chosung(text).encode()),
         ("kinds", bytes(kinds)), ("poses", bytes(poses)), ("sense_word", sense_word.tobytes()),
         ("sense_kind", bytes(sense_kind)), ("sense_pos", bytes(sense_pos)),
-        ("usage_sense", usage_sense.tobytes()), ("usage_line", usage_line.tobytes())])
+        ("usage_sense", usage_sense.tobytes()), ("usage_line", usage_line.tobytes()),
+        ("origins", "\n".join(origins).encode()), ("origin_sense", origin_sense.tobytes()),
+        ("eomi", "\n".join(sorted(EOMI)).encode()), ("josa", "\n".join(sorted(JOSA)).encode())])
     db.executescript("""
         CREATE INDEX word_word ON word(word);
         CREATE INDEX sense_wid ON sense(word_id);

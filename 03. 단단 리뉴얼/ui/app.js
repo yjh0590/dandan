@@ -65,7 +65,9 @@ async function runSearch() {
   $('empty').hidden = ids.length > 0
   $('empty').textContent = view === 'saved' && !q.value.trim()
     ? '저장한 단어가 없습니다. 사전에서 단어를 고르고 저장을 누르세요.'
-    : '맞는 단어가 없습니다. 글자를 줄이거나 종류와 품사를 모두로 바꿔 보세요.'
+    : /^(def|usage)$/.test(opt.mode) && /[ㄱ-ㅎ]/.test(q.value)
+      ? '뜻풀이와 용례에서는 초성으로 찾을 수 없습니다. 글자를 끝까지 입력하세요.'
+      : '맞는 단어가 없습니다. 글자를 줄이거나 종류와 품사를 모두로 바꿔 보세요.'
   layout()
   showActive()
 }
@@ -173,31 +175,50 @@ function copyIcon() {
   return svg
 }
 
+/** 버튼 묶음은 Tab 한 번으로 지나가고, 안에서는 방향키로 움직인다. */
+function roving(box) {
+  const buttons = [...box.querySelectorAll('button')]
+  buttons.forEach((b, i) => { b.tabIndex = i ? -1 : 0 })
+  box.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
+    const next = step && !e.altKey && buttons[buttons.indexOf(document.activeElement) + step]
+    if (step && !e.altKey) e.preventDefault()
+    if (!next) return
+    document.activeElement.tabIndex = -1
+    next.tabIndex = 0
+    next.focus()
+  })
+  return box
+}
+
 function relRow(kind, items) {
-  return el('div', { className: 'rel' }, el('span', {}, kind), el('div', { className: 'chips' },
+  return el('div', { className: 'rel' }, el('span', {}, kind), roving(el('div', { className: 'chips', role: 'group', 'aria-label': kind },
     ...items.map(({ word, origin = '' }) => el('span', { className: 'chip' },
       el('button', { className: 'go', onclick: () => go(word) }, word + origin),
-      el('button', { className: 'cp', 'aria-label': `${word} 복사`, title: '복사', onclick: () => copy(word) }, copyIcon())))))
+      el('button', { className: 'cp', 'aria-label': `${word} 복사`, title: '복사', onclick: () => copy(word) }, copyIcon()))))))
 }
 
 async function go(word) {
   const id = await api.idOf(word)
   if (id === null) return toast(`사전에 따로 실리지 않은 말입니다: ${word}`)
-  if (current) trail.push(current.id)
+  if (current) trail.push({ id: current.id, top: detail.scrollTop })
   openDetail(id, false, true)
 }
 
-async function openDetail(id, fromList = false, linked = false) {
+let detailTicket = 0
+async function openDetail(id, fromList = false, linked = false, top = 0) {
+  const mine = ++detailTicket
+  if (!fromList) clearTimeout(showTimer)
   if (!linked) trail = []
   const d = await api.detail(id)
-  if (!d || (fromList && ids[active] !== id)) return
+  if (!d || mine !== detailTicket) return
   current = d
   render(d)
-  detail.scrollTop = 0
+  detail.scrollTop = top
 }
 
 async function back() {
-  if (trail.length) openDetail(trail.pop(), false, true)
+  if (trail.length) { const { id, top } = trail.pop(); openDetail(id, false, true, top) }
   else { browse.classList.remove('open'); q.focus() }
 }
 
@@ -208,10 +229,17 @@ async function toggleSaved() {
   toast(d.saved ? `단어장에 저장했습니다: ${d.word}` : `단어장에서 뺐습니다: ${d.word}`)
   const btn = $('save')
   if (btn && current === d) { btn.setAttribute('aria-pressed', d.saved); btn.textContent = d.saved ? '저장됨' : '저장' }
+  if (view === 'saved') {
+    const at = active, own = ids[at] === d.id
+    await runSearch()
+    select(at)
+    if (own) showActive()
+    else clearTimeout(showTimer) // 관련어를 따라가 보던 단어는 그대로 둔다
+  }
 }
 
 function usageList(lines) {
-  return el('ul', { className: 'usage' }, ...lines.map((u) => el('li', {}, el('button', { title: '눌러서 복사', onclick: () => copy(u) }, u))))
+  return roving(el('ul', { className: 'usage' }, ...lines.map((u) => el('li', {}, el('button', { title: '눌러서 복사', onclick: () => copy(u) }, u)))))
 }
 
 function phrases(title, text) {

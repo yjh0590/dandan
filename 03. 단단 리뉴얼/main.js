@@ -12,8 +12,14 @@ function start() {
     dialog.showErrorBox('사전 파일이 없습니다', 'data/dict.db가 없습니다. README의 "사전 다시 만들기"대로 python build_db.py를 실행한 뒤 다시 여세요.')
     return app.quit()
   }
-  const dict = openDict(DB, JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'legacy.json'), 'utf8')))
-  const store = openStore(path.join(app.getPath('userData'), 'my.db'))
+  let dict, store
+  try {
+    dict = openDict(DB, JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'legacy.json'), 'utf8')))
+    store = openStore(path.join(app.getPath('userData'), 'my.db'))
+  } catch (e) {
+    dialog.showErrorBox(dict ? '단어장을 열지 못했습니다' : '사전을 열지 못했습니다', e.message)
+    return app.quit()
+  }
   const savedIds = () => store.words().map(dict.idOf).filter((id) => id !== null)
 
   const api = {
@@ -60,11 +66,22 @@ function start() {
     alwaysOnTop: store.get('pin', false),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
   })
+  if (store.get('maximized', false)) win.maximize()
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
-  win.on('close', () => store.set('bounds', win.getNormalBounds()))
+  win.on('close', () => {
+    store.set('bounds', win.getNormalBounds())
+    store.set('maximized', win.isMaximized())
+  })
   win.loadFile(path.join(__dirname, 'ui', 'index.html'))
 }
 
-app.whenReady().then(start)
+if (app.requestSingleInstanceLock()) {
+  app.on('second-instance', () => {
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  })
+  app.whenReady().then(start)
+} else app.quit()
 app.on('window-all-closed', () => app.quit())
