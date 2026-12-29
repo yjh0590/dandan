@@ -50,7 +50,9 @@ const wantsDense = () => $('dense').getAttribute('aria-pressed') === 'true'
 const isDense = () => wantsDense() && !lines
 const keyOf = (i) => (hits ? hits[i] : ids[i])
 
-async function runSearch() {
+let searching
+const runSearch = () => (searching = searchNow())
+async function searchNow() {
   const mine = ++ticket
   searched = q.value
   const opt = { mode: $('mode').value, kind: +$('kind').value, pos: +$('pos').value }
@@ -140,11 +142,23 @@ function select(i) {
 
 let showTimer
 function showActive() {
+  stopTimer()
+  showTimer = setTimeout(showSelected, 60)
+}
+function stopTimer() {
   clearTimeout(showTimer)
-  showTimer = setTimeout(() => {
-    if (ids.length) openDetail(ids[active], true)
-    else { current = null; detail.replaceChildren() }
-  }, 60)
+  showTimer = 0
+}
+function showSelected() {
+  stopTimer()
+  if (ids.length) return openDetail(ids[active], true)
+  current = null
+  detail.replaceChildren()
+}
+/** 글자를 치거나 옮긴 직후의 단축키가 이전 단어에 걸리지 않도록 상세가 따라올 때까지 기다린다. */
+async function settle() {
+  await searching
+  await (showTimer ? showSelected() : opening)
 }
 
 // ── 단어 풀이 ─────────────────────────────────────────────
@@ -206,9 +220,11 @@ async function go(word) {
 }
 
 let detailTicket = 0
-async function openDetail(id, fromList = false, linked = false, top = 0) {
+let opening
+const openDetail = (...args) => (opening = loadDetail(...args))
+async function loadDetail(id, fromList = false, linked = false, top = 0) {
   const mine = ++detailTicket
-  if (!fromList) clearTimeout(showTimer)
+  if (!fromList) stopTimer()
   if (!linked) trail = []
   const d = await api.detail(id)
   if (!d || mine !== detailTicket) return
@@ -223,6 +239,7 @@ async function back() {
 }
 
 async function toggleSaved() {
+  await settle()
   if (!current) return
   const d = current
   d.saved = await api.toggleSaved(d.word)
@@ -234,7 +251,7 @@ async function toggleSaved() {
     await runSearch()
     select(at)
     if (own) showActive()
-    else clearTimeout(showTimer) // 관련어를 따라가 보던 단어는 그대로 둔다
+    else stopTimer() // 관련어를 따라가 보던 단어는 그대로 둔다
   }
 }
 
@@ -384,6 +401,13 @@ $('dense').addEventListener('click', () => {
 scroll.addEventListener('scroll', () => requestAnimationFrame(draw))
 new ResizeObserver(layout).observe(scroll)
 
+async function copyActive() {
+  await searching
+  if (!ids.length) return
+  const [r] = await api.rows([ids[active]], hits && [hits[active]], lines)
+  copy(lines ? r.line : r.word)
+}
+
 let imeKey = ''
 q.addEventListener('keyup', () => { imeKey = '' })
 q.addEventListener('keydown', (e) => {
@@ -392,15 +416,17 @@ q.addEventListener('keydown', (e) => {
   const key = e.isComposing ? e.code : e.key
   const page = Math.floor(scroll.clientHeight / rowH) * cols
   const step = { ArrowDown: cols, ArrowUp: -cols, PageDown: page, PageUp: -page, ...(cols > 1 && !e.altKey && { ArrowRight: 1, ArrowLeft: -1 }) }[key]
-  if (e.isComposing && (step || key === 'Enter')) imeKey = e.code
+  if (e.isComposing && (step || key === 'Enter' || e.ctrlKey)) imeKey = e.code
   if (step) { e.preventDefault(); select(active + step); showActive() }
-  else if (key === 'Enter' && ids.length && cache.has(keyOf(active))) { const r = cache.get(keyOf(active)); copy(lines ? r.line : r.word) }
+  else if (key === 'Enter') copyActive()
   else if (e.key === 'Escape') { q.value = ''; runSearch() }
 })
 addEventListener('keydown', (e) => {
-  if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); if (view === 'review') setView('dict'); browse.classList.remove('open'); q.focus(); q.select() }
-  else if (e.ctrlKey && e.key.toLowerCase() === 'd') { e.preventDefault(); if (view !== 'review') toggleSaved() }
-  else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); back() }
+  if (e.defaultPrevented) return
+  // 한글 조합 중에는 key가 'Process'라서 code로 본다.
+  if (e.ctrlKey && e.code === 'KeyF') { e.preventDefault(); if (view === 'review') setView('dict'); browse.classList.remove('open'); q.focus(); q.select() }
+  else if (e.ctrlKey && e.code === 'KeyD') { e.preventDefault(); if (view !== 'review' && !e.repeat) toggleSaved() }
+  else if (e.altKey && e.code === 'ArrowLeft') { e.preventDefault(); back() }
   else if (e.key === 'Escape' && browse.classList.contains('open')) { browse.classList.remove('open'); q.focus() }
 })
 
