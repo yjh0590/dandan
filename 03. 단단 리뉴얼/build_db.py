@@ -16,9 +16,12 @@ from multiprocessing import Pool
 from pathlib import Path
 from urllib.parse import unquote
 
+from rank import COMMON_USES, Lemmatizer, count_uses, load_vocab, order_groups, usage_lines, word_score
+
 HERE = Path(__file__).resolve().parent
 DEFAULT_SRC = HERE.parent / "02. 단어장(단단)" / "korean_words.xlsx"
 OUT = HERE / "data" / "dict.db"
+VOCAB = HERE / "data" / "learner_vocab.tsv"
 
 CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 # 단어 종류 (search.js의 KIND와 같은 값)
@@ -76,15 +79,36 @@ def chosung(text):
 
 
 def relations(text):
-    """'비슷한말 쇄신(刷新), 유신(維新)\\n반대말 …' -> [(종류, 단어), …]"""
+    """'비슷한말 쇄신(刷新), 배-때\\n반대말 …' -> [(종류, 단어, 한자), …]"""
     out = []
     for line in text.split("\n"):
         kind, _, rest = line.partition(" ")
-        rest = rest.removeprefix("어휘 ")
-        for item in re.sub(r"\([^()]*\)", "", rest).split(","):
-            if item.strip():
-                out.append((kind, display(item.strip())))
+        for item in re.split(r",(?![^(]*\))", rest.removeprefix("어휘 ")):
+            m = re.match(r"(.*?)(?:\(([^()]*)\))?$", item.strip())
+            if m[1]:
+                out.append((kind, display(m[1]), m[2] or ""))
     return out
+
+
+# 뜻풀이 끝에 와도 상의어로 쓸모없는 말
+VAGUE = set("""말 것 일 곳 하나 준말 본말 부분 때 정도 모양 상태 따위 경우 뜻 이름 단위 가운데 바 데 짓 점 수 등 적 뒤 앞 속 안 밖 위
+아래 옆 끝 처음 사이 동안 전체 전부 모두 여럿 둘 셋 소속 옛말 방언 높임말 낮춤말 잘못 만큼 무렵 쪽 편 자리 대상 관계 종류 이전 이후
+다음 측면 범위 비율 차례 거리 크기 나머지 양 결과 내용 방면 노릇 꼴 이것 그것 번 째 어미 조사 접사 구실 역할 가지 생약명 후""".split())
+
+
+def hypernym(word, definition, nouns):
+    """'주로 물을 담는 그릇.' -> '그릇'. 확실하지 않으면 빈 문자열."""
+    first = re.split(r"\.(?:\s|$)", re.sub(r"\([^)]*\)", "", definition))[0].split()
+    if len(first) < 2 or "‘" in definition.split(".")[0]:
+        return ""
+    before, head = first[-2], first[-1]
+    if head == word or head in VAGUE or head not in nouns:
+        return ""
+    if (ord(head[-1]) - 0xAC00) % 28 == 16:  # ㅁ: '먹여 기름', '판정을 내림'은 동사, '작은 섬'은 명사
+        final = (ord(before[-1]) - 0xAC00) % 28
+        if before[-1] in "을를" or not (final in (4, 8) or before[-1] == "의"):
+            return ""
+    return head
 
 
 def kind_of(unit, category, field):
@@ -101,13 +125,23 @@ def kind_of(unit, category, field):
     return COMMON
 
 
-def pos_bit(pos):
-    if "명사" in pos and pos != "대명사":
-        return NOUN
-    for name, bit in (("동사", VERB), ("형용사", ADJ), ("부사", ADV)):
-        if name in pos:
-            return bit
-    return OTHER
+def pos_bits(pos):
+    """'관·명'처럼 겹친 품사는 비트를 모두 켠다."""
+    bits = 0
+    for part in pos.split("·"):
+        if part == "대명사":
+            bits |= OTHER
+        elif part in ("명", "의명") or part.endswith("명사"):
+            bits |= NOUN
+        elif part == "동" or part.endswith("동사"):
+            bits |= VERB
+        elif part == "형" or part.endswith("형용사"):
+            bits |= ADJ
+        elif part in ("부", "부사"):
+            bits |= ADV
+        else:
+            bits |= OTHER
+    return bits
 
 
 def pos_label(unit, pos):
@@ -165,19 +199,41 @@ def main():
             print(f"\r읽는 중 {total:,}개 뜻", end="", flush=True)
     print(f" ({time.time() - t0:.0f}초)")
 
+    base = sorted(words, key=lambda w: (-max(s[0] for s in words[w]) - 8 * math.log2(len(words[w])), len(w), w))
+    vocab = load_vocab(VOCAB)
+    standard = {w for w in base if any(s[1] in (COMMON, TERM, PROPER) for s in words[w])}
+    nouns, pronouns, verbs = set(), set(), {}
+    for w in base:
+        for _, kind, r in words[w]:
+            if kind in (COMMON, TERM, PROPER):
+                pos = r["품사"]
+                if pos_bits(pos) & (NOUN | ADV) or pos in ("대명사", "수사", "관형사", "감탄사") or "·" in pos:
+                    nouns.add(w)
+                if pos == "대명사":
+                    pronouns.add(w)
+                if pos_bits(pos) & (VERB | ADJ) and w.endswith("다") and len(w) > 1 and kind != PROPER:
+                    verbs.setdefault(w, r["활용"])
+    uses = count_uses((line for w in base for _, kind, r in words[w] if kind != OLD and r["용례"]
+                       for line in usage_lines(r["용례"], kind == DIALECT)), Lemmatizer(nouns, pronouns, verbs))
+    print(f"용례에서 단어 {sum(uses.values()):,}번을 셌습니다 ({time.time() - t0:.0f}초)")
+    plain_nouns = {w for w in standard if any(s[2]["품사"] == "명사" and s[1] in (COMMON, TERM) for s in words[w])}
+
     ranked = []
-    for word, senses in words.items():
-        # 같은 원어·어원끼리 묶고, 가장 일상적인 묶음을 먼저 보여 준다.
+    for i, word in enumerate(base):
+        senses, entries = words[word], vocab.get(word, [])
+        # 같은 원어·어원끼리 묶고, 자주 쓰는 묶음을 먼저 보여 준다.
         groups = defaultdict(list)
         for s in senses:
             groups[s[2]["원어"], s[2]["어원"], s[1] in (DIALECT, NORTH, OLD)].append(s)
         ordered = sorted(groups.values(), key=lambda g: (-max(s[0] for s in g), g[0][2]["의미 번호"]))
         for g in ordered:
             g.sort(key=lambda s: s[2]["의미 번호"])
-        best = max(s[0] for s in senses)
-        ranked.append((-(best + 8 * math.log2(len(senses))), len(word), word, ordered))
+        ordered = [ordered[j] for j in order_groups([g[0][2]["원어"] for g in ordered], entries)]
+        grammar = all(s[2]["품사"] in ("조사", "어미", "접사") for s in senses)
+        everyday = bool(entries) or (word in standard and uses[word] >= COMMON_USES)
+        ranked.append((-word_score(uses[word], i, entries, grammar), i, word, ordered, everyday))
     words.clear()
-    ranked.sort(key=lambda x: x[:3])
+    ranked.sort(key=lambda x: x[:2])
 
     OUT.parent.mkdir(exist_ok=True)
     tmp = OUT.with_suffix(".tmp")
@@ -188,35 +244,48 @@ def main():
         CREATE TABLE word(id INTEGER PRIMARY KEY, word TEXT, origin TEXT, pos TEXT, kind INT, def TEXT, senses INT);
         CREATE TABLE sense(id INTEGER PRIMARY KEY, word_id INT, grp INT, pos TEXT, kind INT, origin TEXT, etym TEXT,
             pron TEXT, conj TEXT, def TEXT, region TEXT, pattern TEXT, grammar TEXT, usage TEXT, field TEXT,
-            rel TEXT, proverb TEXT, idiom TEXT, history TEXT, norm TEXT);
-        CREATE TABLE backrel(key TEXT, kind TEXT, word TEXT);
+            rel TEXT, hyper TEXT, proverb TEXT, idiom TEXT, history TEXT, norm TEXT);
+        CREATE TABLE backrel(word TEXT, origin TEXT, kind TEXT, source TEXT, source_origin TEXT);
         CREATE TABLE blob(name TEXT PRIMARY KEY, data BLOB);
         CREATE VIRTUAL TABLE def_fts USING fts5(def, content='', detail=none, prefix='1 2 3');
+        CREATE VIRTUAL TABLE usage_fts USING fts5(line, content='', detail=none, prefix='1 2 3');
     """)
     keys, kinds, poses, sense_word = [], bytearray(), bytearray(), array("I")
+    sense_kind, sense_pos = bytearray(), bytearray()
+    usage_sense, usage_line = array("I"), array("H")  # 용례 문장 번호 -> 뜻 번호, 그 뜻에서 몇 번째 줄
     sid = 0
-    for wid, (_, _, word, groups) in enumerate(ranked):
+    for wid, (_, _, word, groups, everyday) in enumerate(ranked):
         first = groups[0][0]
-        kind_mask = pos_mask = n = 0
+        kind_mask, pos_mask, n = COMMON if everyday else 0, 0, 0
         sense_rows, back = [], []
         for g, group in enumerate(groups):
             for _, kind, r in group:
                 pos = pos_label(r["구성 단위"], r["품사"])
                 kind_mask |= kind
-                pos_mask |= pos_bit(r["품사"])
+                pos_mask |= pos_bits(r["품사"])
                 sense_rows.append((sid, wid, g, pos, kind, r["원어"], r["어원"], r["발음"], r["활용"], r["뜻풀이"],
                                    r["방언 지역"], r["문형"], r["문법"], r["용례"], r["전문 분야"].strip("『』"),
-                                   r["관련 어휘"], r["속담"], r["관용구"], r["역사 정보"], r["규범 정보"]))
-                back += [(search_key(w), k, word) for k, w in relations(r["관련 어휘"]) if k in ("비슷한말", "반대말")]
+                                   r["관련 어휘"],
+                                   hypernym(word, r["뜻풀이"], plain_nouns) if r["품사"] == "명사" and kind in (COMMON, TERM) else "",
+                                   r["속담"], r["관용구"], r["역사 정보"], r["규범 정보"]))
+                back += [(w, h, k, word, r["원어"]) for k, w, h in relations(r["관련 어휘"]) if k in ("비슷한말", "반대말")]
+                if kind not in (OLD, DIALECT):
+                    for at, line in enumerate(r["용례"].split("\n")):
+                        if line and not line.startswith(("원문 ", "번역 ")):
+                            db.execute("INSERT INTO usage_fts(rowid, line) VALUES(?,?)", (len(usage_sense), line))
+                            usage_sense.append(sid)
+                            usage_line.append(at)
                 sense_word.append(wid)
+                sense_kind.append(kind)
+                sense_pos.append(pos_bits(r["품사"]))
                 sid += 1
                 n += 1
         db.execute("INSERT INTO word VALUES(?,?,?,?,?,?,?)",
                    (wid, word, first[2]["원어"], pos_label(first[2]["구성 단위"], first[2]["품사"]), first[1],
                     first[2]["뜻풀이"][:160], n))
-        db.executemany(f"INSERT INTO sense VALUES({','.join('?' * 20)})", sense_rows)
+        db.executemany(f"INSERT INTO sense VALUES({','.join('?' * 21)})", sense_rows)
         db.executemany("INSERT INTO def_fts(rowid, def) VALUES(?,?)", ((s[0], s[9]) for s in sense_rows))
-        db.executemany("INSERT INTO backrel VALUES(?,?,?)", back)
+        db.executemany("INSERT INTO backrel VALUES(?,?,?,?,?)", back)
         keys.append(search_key(word) or word)
         kinds.append(kind_mask)
         poses.append(pos_mask)
@@ -225,14 +294,19 @@ def main():
 
     text = "\n".join(keys)
     if sys.byteorder == "big":
-        sense_word.byteswap()
+        for numbers in (sense_word, usage_sense, usage_line):
+            numbers.byteswap()
     db.executemany("INSERT INTO blob VALUES(?,?)", [
         ("keys", text.encode()), ("cho", chosung(text).encode()),
-        ("kinds", bytes(kinds)), ("poses", bytes(poses)), ("sense_word", sense_word.tobytes())])
+        ("kinds", bytes(kinds)), ("poses", bytes(poses)), ("sense_word", sense_word.tobytes()),
+        ("sense_kind", bytes(sense_kind)), ("sense_pos", bytes(sense_pos)),
+        ("usage_sense", usage_sense.tobytes()), ("usage_line", usage_line.tobytes())])
     db.executescript("""
         CREATE INDEX word_word ON word(word);
         CREATE INDEX sense_wid ON sense(word_id);
-        CREATE INDEX backrel_key ON backrel(key);
+        CREATE INDEX backrel_word ON backrel(word);
+        CREATE INDEX sense_hyper ON sense(hyper) WHERE hyper <> '';
+        INSERT INTO usage_fts(usage_fts) VALUES('optimize');
         INSERT INTO def_fts(def_fts) VALUES('optimize');
     """)
     assert db.execute("SELECT count(*) FROM sense").fetchone()[0] == total, "뜻 개수가 원본과 다릅니다"

@@ -10,12 +10,15 @@ function el(tag, props = {}, ...children) {
     else if (k in node && k !== 'role') node[k] = v
     else node.setAttribute(k, v)
   }
-  node.append(...children.filter((c) => c != null && c !== ''))
+  node.append(...children.filter((c) => c != null && c !== '' && c !== false))
   return node
 }
 
-const posClass = (pos) =>
-  /동사/.test(pos) ? 'verb' : /형용사/.test(pos) ? 'adj' : /부사/.test(pos) ? 'adv' : /명사/.test(pos) && pos !== '대명사' ? 'noun' : 'etc'
+/** '관·명'처럼 겹친 품사는 명사, 동사, 형용사, 부사 순으로 색을 고른다. */
+function posClass(pos) {
+  const has = (short, long) => pos.split('·').some((p) => p === short || (p.endsWith(long) && p !== '대명사'))
+  return has('명', '명사') || has('의명', '명사') ? 'noun' : has('동', '동사') ? 'verb' : has('형', '형용사') ? 'adj' : has('부', '부사') ? 'adv' : 'etc'
+}
 
 let toastTimer
 function toast(text) {
@@ -36,13 +39,16 @@ let rowH = 34
 const MAX_LINES = 300000
 let view = 'dict'
 let ids = new Uint32Array()
-let hits = null // 뜻풀이 검색에서 단어마다 맞은 뜻
+let hits = null // 뜻풀이 검색은 맞은 뜻, 용례 검색은 문장 번호
+let lines = false // 결과 하나가 문장 하나인지
 let active = 0
 let cols = 1
 let ticket = 0
 let cache = new Map()
 
-const isDense = () => $('dense').getAttribute('aria-pressed') === 'true'
+const wantsDense = () => $('dense').getAttribute('aria-pressed') === 'true'
+const isDense = () => wantsDense() && !lines
+const keyOf = (i) => (hits ? hits[i] : ids[i])
 
 async function runSearch() {
   const mine = ++ticket
@@ -51,7 +57,8 @@ async function runSearch() {
   const found = await api[view === 'saved' ? 'searchSaved' : 'search'](q.value, opt)
   if (mine !== ticket) return
   if (hits || found.hits) cache = new Map()
-  ;({ ids, hits } = found)
+  ;({ ids, hits, lines = false } = found)
+  $('dense').disabled = lines
   active = 0
   scroll.scrollTop = 0
   $('count').textContent = `${ids.length.toLocaleString()}개`
@@ -65,7 +72,7 @@ async function runSearch() {
 
 function layout() {
   browse.classList.toggle('wide', isDense())
-  rowH = isDense() ? 27 : 34
+  rowH = lines ? 56 : isDense() ? 27 : 34
   cols = isDense() ? Math.max(1, Math.floor(scroll.clientWidth / DENSE_W)) : 1
   list.classList.toggle('dense', isDense())
   list.style.height = `${Math.min(MAX_LINES, Math.ceil(ids.length / cols)) * rowH}px`
@@ -77,27 +84,33 @@ async function draw() {
   const from = Math.max(0, Math.floor(scroll.scrollTop / rowH) - 6) * cols
   const to = Math.min(ids.length, (Math.ceil((scroll.scrollTop + scroll.clientHeight) / rowH) + 6) * cols)
   const need = [], needHits = hits && []
-  for (let i = from; i < to; i++) if (!cache.has(ids[i])) { need.push(ids[i]); needHits?.push(hits[i]) }
+  for (let i = from; i < to; i++) if (!cache.has(keyOf(i))) { need.push(i); needHits?.push(hits[i]) }
   if (need.length) {
-    const rows = await api.rows(need, needHits)
+    const rows = await api.rows(need.map((i) => source[i]), needHits, lines)
     if (source !== ids) return
     if (cache.size > 5000) cache = new Map()
-    for (const r of rows) cache.set(r.id, r)
+    rows.forEach((r, k) => cache.set(keyOf(need[k]), r))
     if (!isCurrent(from)) return draw()
   }
   const dense = isDense()
   const nodes = []
   for (let i = from; i < to; i++) {
-    const r = cache.get(ids[i])
+    const r = cache.get(keyOf(i))
     if (!r) return draw()
     nodes.push(el('div', {
-      className: 'row', id: `r${i}`, role: 'option', 'aria-selected': i === active, 'aria-setsize': ids.length, 'aria-posinset': i + 1,
+      className: lines ? 'row line' : 'row', id: `r${i}`, role: 'option', 'aria-selected': i === active, 'aria-setsize': ids.length, 'aria-posinset': i + 1,
       style: `height:${rowH}px;top:${Math.floor(i / cols) * rowH}px;left:${((i % cols) / cols) * 100}%;width:${100 / cols}%`,
-      title: dense ? `${r.word} ${r.pos}\n${r.def}` : r.def,
-      onclick: () => { select(i); openDetail(ids[i]); browse.classList.add('open') },
+      title: lines ? r.line : dense ? `${r.word} ${r.pos}\n${r.def}` : r.def,
+      onclick: () => {
+        select(i)
+        openDetail(ids[i])
+        if (lines) copy(r.line)
+        else browse.classList.add('open')
+      },
     },
+    lines && el('span', { className: 's' }, ...marked(r.line)),
     el('span', { className: `w ${posClass(r.pos)}` }, r.word),
-    ...(dense ? [] : [
+    ...(dense || lines ? [] : [
       r.origin && el('span', { className: 'o' }, r.origin),
       r.pos && el('span', { className: 'p' }, r.pos),
       el('span', { className: 'd' }, r.def)])))
@@ -105,6 +118,12 @@ async function draw() {
   list.replaceChildren(...nodes)
   if (ids.length) q.setAttribute('aria-activedescendant', `r${active}`)
   else q.removeAttribute('aria-activedescendant')
+}
+/** 찾은 말을 굵게 표시한다. */
+function marked(line) {
+  const words = searched.match(/[\p{L}\p{N}]+/gu)
+  if (!words) return [line]
+  return line.split(new RegExp(`(?<![\\p{L}\\p{N}])(${words.join('|')})`, 'giu')).map((t, i) => (i % 2 ? el('mark', {}, t) : t))
 }
 const isCurrent = (from) => Math.max(0, Math.floor(scroll.scrollTop / rowH) - 6) * cols === from
 
@@ -212,13 +231,14 @@ function renderSense(s) {
     el('p', { className: 'def' }, s.def),
     usage.length ? usageList(usage.slice(0, 3)) : null,
     usage.length > 3 ? el('details', {}, el('summary', {}, `용례 ${usage.length - 3}개 더`), usageList(usage.slice(3))) : null,
-    ...parseRelations(s.rel).map(([k, items]) => relRow(k, items)))
+    ...parseRelations(s.rel).map(([k, items]) => relRow(k, items)),
+    s.hyper && relRow('상의어', [{ word: s.hyper, origin: ' (추정)' }]))
 }
 
 function render(d) {
   const groups = Map.groupBy(d.senses, (s) => s.grp)
-  const seen = new Set(d.senses.flatMap((s) => parseRelations(s.rel).flatMap(([, items]) => items.map((i) => i.word))))
-  const backRel = Map.groupBy(d.back.filter((b) => !seen.has(b.word)), (b) => b.kind)
+  const backRows = (list, seen = new Set()) => [...Map.groupBy(list.filter((b) => !seen.has(b.word)), (b) => b.kind)]
+    .map(([k, items]) => relRow(k, items.map((b) => ({ word: b.word, origin: b.source_origin && `(${b.source_origin})` }))))
 
   const parts = [el('div', { className: 'head' },
     el('button', { className: `btn back ${trail.length ? 'can' : ''}`, onclick: back }, trail.length ? '이전 단어' : '목록'),
@@ -226,7 +246,9 @@ function render(d) {
     el('button', { className: 'btn', onclick: () => copy(d.word) }, '복사'),
     el('button', { className: 'btn', id: 'save', 'aria-pressed': d.saved, onclick: toggleSaved }, d.saved ? '저장됨' : '저장'))]
 
-  for (const senses of groups.values()) {
+  for (const [grp, senses] of groups) {
+    const seen = new Set(senses.flatMap((s) => parseRelations(s.rel).flatMap(([, items]) => items.map((i) => i.word))))
+    const linked = backRows(d.back.byGroup[grp] ?? [], seen)
     const uniq = (key) => senses.map((s) => s[key]).find(Boolean) ?? ''
     const [pron, conj, etym, history, norm] = ['pron', 'conj', 'etym', 'history', 'norm'].map(uniq)
     const proverbs = uniq('proverb'), idioms = uniq('idiom')
@@ -235,15 +257,20 @@ function render(d) {
       pron && el('p', { className: 'meta' }, `발음 ${pron}`),
       conj && el('p', { className: 'meta' }, `활용 ${conj}`),
       ...senses.map(renderSense),
+      linked.length ? el('div', {}, el('p', { className: 'meta' }, '다른 단어의 풀이에서 이어진 말'), ...linked) : null,
       idioms && phrases('관용구', idioms),
       proverbs && phrases('속담', proverbs),
       norm && el('details', {}, el('summary', {}, '규범 정보'), el('p', { className: 'pre' }, norm)),
       (history || etym) && el('details', {}, el('summary', {}, '어원과 역사'), etym && el('p', { className: 'pre' }, etym), history && el('p', { className: 'pre' }, history))))
   }
 
-  if (backRel.size) {
-    parts.push(el('section', { className: 'group' }, el('h3', {}, '이 말과 이어진 단어'),
-      ...[...backRel].map(([k, items]) => relRow(k, items))))
+  if (d.back.unsure.length) {
+    parts.push(el('details', { className: 'group' }, el('summary', {}, `어느 뜻인지 확실하지 않은 관계 ${d.back.unsure.length}개`), ...backRows(d.back.unsure)))
+  }
+  if (d.hypoCount) {
+    parts.push(el('details', { className: 'group', open: !d.hypoUnsure }, el('summary', {}, `하의어 ${d.hypoCount.toLocaleString()}개`),
+      el('p', { className: 'meta' }, ['뜻풀이에서 추정', d.hypoUnsure && '어느 뜻의 하의어인지 구분하지 못함', d.hypoCount > d.hypo.length && `${d.hypo.length}개만 표시`].filter(Boolean).join(', ')),
+      relRow('하의어', d.hypo.map((h) => ({ word: h.word, origin: h.origin && `(${h.origin})` })))))
   }
   for (const l of d.legacy) {
     parts.push(el('section', { className: 'group' }, el('h3', {}, '예전 단단에서 정리한 관계'), ...l.meanings.map((m) =>
@@ -253,7 +280,8 @@ function render(d) {
   }
   parts.push(el('section', { className: 'group more' },
     d.endsWith > 0 ? el('button', { className: 'btn', onclick: () => find(d.word, 'end') }, `이 말로 끝나는 단어 ${d.endsWith.toLocaleString()}개`) : null,
-    el('button', { className: 'btn', onclick: () => find(d.word, 'def') }, '뜻풀이에 이 말이 나오는 단어')))
+    el('button', { className: 'btn', onclick: () => find(d.word, 'def') }, '뜻풀이에 이 말이 나오는 단어'),
+    el('button', { className: 'btn', onclick: () => find(d.word, 'usage') }, '이 말이 쓰인 문장')))
   detail.replaceChildren(...parts)
 }
 
@@ -320,8 +348,8 @@ q.addEventListener('input', () => {
 list.addEventListener('mousedown', (e) => e.preventDefault()) // 눌러도 입력칸에 초점을 남겨 방향키가 이어진다
 for (const id of ['mode', 'kind', 'pos']) $(id).addEventListener('change', runSearch)
 $('dense').addEventListener('click', () => {
-  $('dense').setAttribute('aria-pressed', !isDense())
-  api.setDense(isDense())
+  $('dense').setAttribute('aria-pressed', !wantsDense())
+  api.setDense(wantsDense())
   layout()
   select(active)
 })
@@ -338,7 +366,7 @@ q.addEventListener('keydown', (e) => {
   const step = { ArrowDown: cols, ArrowUp: -cols, PageDown: page, PageUp: -page, ...(cols > 1 && !e.altKey && { ArrowRight: 1, ArrowLeft: -1 }) }[key]
   if (e.isComposing && (step || key === 'Enter')) imeKey = e.code
   if (step) { e.preventDefault(); select(active + step); showActive() }
-  else if (key === 'Enter' && cache.has(ids[active])) copy(cache.get(ids[active]).word)
+  else if (key === 'Enter' && ids.length && cache.has(keyOf(active))) { const r = cache.get(keyOf(active)); copy(lines ? r.line : r.word) }
   else if (e.key === 'Escape') { q.value = ''; runSearch() }
 })
 addEventListener('keydown', (e) => {

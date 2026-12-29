@@ -20,12 +20,16 @@ function start() {
     search: (query, opt) => dict.search(String(query), opt),
     searchSaved(query, opt) {
       const mine = savedIds()
-      const { ids, hits } = dict.search(String(query), opt)
-      const at = new Map(Array.from(ids, (id, i) => [id, i]))
-      const kept = mine.filter((id) => at.has(id))
-      return { ids: Uint32Array.from(kept), hits: hits && Uint32Array.from(kept, (id) => hits[at.get(id)]) }
+      const found = dict.search(String(query), opt)
+      if (!String(query).trim()) { // 검색어가 없으면 최근에 저장한 순서
+        const all = new Set(found.ids)
+        return { ids: Uint32Array.from(mine.filter((id) => all.has(id))), hits: null }
+      }
+      const own = new Set(mine)
+      const keep = (_, i) => own.has(found.ids[i])
+      return { ...found, ids: found.ids.filter(keep), hits: found.hits?.filter(keep) ?? null }
     },
-    rows: (ids, hits) => dict.rows(ids, hits),
+    rows: (ids, hits, lines) => dict.rows(ids, hits, lines),
     detail(id) {
       const d = dict.detail(id)
       return d && { ...d, saved: store.has(d.word) }

@@ -20,12 +20,18 @@ assert.deepEqual(find('값'), ['값'])
 assert.equal(splitLast('값'), '갑ㅅ')
 assert.equal(normalize('전기 전도'), '전기전도')
 
+const { assignBack } = require('./dict')
+const senses = [{ grp: 0, origin: '挑戰', kind: 1 }, { grp: 1, origin: '稻田', kind: 1 }, { grp: 2, origin: '', kind: 1 }, { grp: 3, origin: '', kind: 8 }]
+const linked = assignBack(senses, [{ word: '볏논', origin: '稻田' }, { word: '가', origin: '' }, { word: '나', origin: '渡田' }])
+assert.deepEqual(Object.keys(linked.byGroup), ['1', '2'])
+assert.deepEqual(linked.unsure.map((b) => b.word), ['나'])
+
 const file = path.join(__dirname, 'data', 'dict.db')
 if (fs.existsSync(file)) {
   let t = performance.now()
   const dict = require('./dict').openDict(file)
   console.log(`열기 ${(performance.now() - t).toFixed(0)}ms, 단어 ${dict.size.toLocaleString()}개`)
-  for (const [q, opt] of [[''], ['ㄱ'], ['가'], ['ㄷ'], ['도'], ['돚'], ['도저'], ['ㄷㅈ'], ['도전'], ['ㅊㅇㄱ'], ['없는말없음'], ['력', { mode: 'end' }], ['두려움 없', { mode: 'def' }], ['사람', { mode: 'def' }]]) {
+  for (const [q, opt] of [[''], ['ㄱ'], ['가'], ['ㄷ'], ['도'], ['돚'], ['도저'], ['ㄷㅈ'], ['도전'], ['ㅊㅇㄱ'], ['없는말없음'], ['력', { mode: 'end' }], ['두려움 없', { mode: 'def' }], ['사람', { mode: 'def' }], ['사람', { mode: 'usage' }]]) {
     dict.search(q, opt)
     t = performance.now()
     const { ids, hits } = dict.search(q, opt)
@@ -37,6 +43,32 @@ if (fs.existsSync(file)) {
   assert(dict.rows([...ends]).every((r) => normalize(r.word).endsWith('도전')))
   const { ids, hits } = dict.search('도전', { mode: 'def' })
   assert(dict.rows([...ids], hits).slice(0, 50).every((r) => r.def.length === 160 || r.def.includes('도전')))
+  const id = (w) => dict.idOf(w)
+  for (const [w, max] of Object.entries({ 회사: 1000, 컴퓨터: 3000, 인터넷: 3000, 스마트폰: 10000, 휴대폰: 10000, 협업: 20000 })) assert(id(w) < max, `${w} ${id(w)}`)
+  assert(dict.search('컴퓨터', { kind: KIND.common }).ids[0] === id('컴퓨터') && dict.search('컴퓨터', { kind: KIND.term }).ids[0] === id('컴퓨터'))
+  assert(dict.search('도전적', { pos: 1 }).ids[0] === id('도전적'))
+  const vocab = fs.readFileSync(path.join(__dirname, 'data', 'learner_vocab.tsv'), 'utf8').trim().split('\n').slice(1).map((l) => id(l.split('\t')[1].replace(/\d+$/, ''))).filter((x) => x !== null)
+  const common = new Set(dict.search('', { kind: KIND.common }).ids)
+  assert(vocab.every((x) => common.has(x)))
+  const origins = dict.detail(id('전기')).senses.map((s) => s.origin)
+  assert(origins.indexOf('電氣') < origins.indexOf('前期') && origins.indexOf('電氣') < origins.indexOf('傳記'))
+  const challenge = dict.detail(id('도전'))
+  const group = (o) => (challenge.back.byGroup[challenge.senses.find((s) => s.origin === o).grp] ?? []).map((b) => b.word)
+  assert(group('稻田').includes('볏논'))
+  for (const w of ['볏논', '소작료', '도폐']) assert(!group('挑戰').includes(w), w)
+  for (const [kind, ok] of [['dialect', (r) => r.kind === 8], ['term', (r) => r.kind === 2], ['common', (r) => r.kind < 8 || r.kind === 64]]) {
+    const f = dict.search('사람', { mode: 'def', kind: KIND[kind] })
+    assert(f.ids.length && dict.rows([...f.ids], f.hits).every(ok), kind)
+  }
+  const verbs = dict.search('사람', { mode: 'def', pos: 2 })
+  assert(dict.rows([...verbs.ids], verbs.hits).every((r) => /동/.test(r.pos)))
+  assert.equal(dict.search('도전', { mode: 'usage', kind: KIND.dialect }).ids.length, 0)
+  assert.equal(dict.detail(id('배')).hypoUnsure, true)
+  assert.equal(dict.detail(id('그릇')).hypoUnsure, false)
+  t = performance.now()
+  const lines = dict.search('도전', { mode: 'usage' })
+  console.log(`용례 도전 ${lines.ids.length}문장 ${(performance.now() - t).toFixed(1)}ms`)
+  assert(dict.rows([...lines.ids], lines.hits, true).every((r) => /(?<![\p{L}\p{N}])도전/u.test(r.line)))
   console.log('뜻풀이 사람+방언', dict.search('사람', { mode: 'def', kind: KIND.dialect }).ids.length)
 }
 console.log('ok')

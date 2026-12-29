@@ -58,6 +58,10 @@ main { flex: 1; min-height: 0; }
 .row .o, .row .p { font-size: 12px; color: var(--soft); flex: none; }
 .row .o { flex: 0 1 auto; max-width: 20%; overflow: hidden; text-overflow: ellipsis; }
 .row .d { font-size: 13px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; flex: 1 1 0; min-width: 0; }
+.line .s { flex: 1 1 0; min-width: 0; white-space: normal; font-size: 14px; line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.line .w { font-size: 13px; max-width: 30%; }
+mark { background: none; color: inherit; font-weight: 700; }
+.quiet:disabled { opacity: 0.5; cursor: default; }
 .dense .row { padding: 0 2px 0 16px; font-size: 14px; }
 .dense .row .w { max-width: 100%; }
 .noun { color: var(--noun); } .verb { color: var(--verb); } .adj { color: var(--adj); }
