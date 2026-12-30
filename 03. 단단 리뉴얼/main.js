@@ -44,6 +44,7 @@ function start() {
     idOf: (word) => dict.idOf(String(word)),
     copy: (text) => clipboard.writeText(String(text)),
     toggleSaved: (word) => store.toggle(String(word)),
+    isSaved: (word) => store.has(String(word)),
     getDense: () => store.get('dense', true),
     setDense: (on) => store.set('dense', !!on),
     getPin: () => store.get('pin', false),

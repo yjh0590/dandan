@@ -8,17 +8,51 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main id="browse">
+    <main id="knot">
+      <header>
+        <h1 class="tied">단단</h1>
+        <form role="search">
+          <input id="find" type="text" aria-label="낱말 찾기" placeholder="낱말, 초성 (기쁘다, ㅅㅍㄷ)" autocomplete="off" spellcheck="false" />
+          <div id="hits"></div>
+        </form>
+        <nav aria-label="화면">
+          <button data-view="knot" aria-current="page">유의어</button>
+          <button data-view="dict">사전</button>
+          <button data-view="saved">단어장</button>
+        </nav>
+        <button class="pin quiet" aria-pressed="false">항상 위</button>
+      </header>
+      <div id="web">
+        <svg id="cords" class="cord" aria-hidden="true"></svg>
+        <section id="near" aria-label="비슷한말"></section>
+        <section id="mid" aria-live="polite">
+          <h2 id="word" tabindex="-1"></h2>
+          <div id="senses"></div>
+          <p id="note"></p>
+          <p id="example"></p>
+          <div class="acts">
+            <button id="take" class="btn">복사</button>
+            <button id="keep" class="btn save" aria-pressed="false">저장</button>
+            <button id="more" class="btn" title="사전에서 풀이 보기">사전</button>
+          </div>
+        </section>
+        <section id="far" aria-label="반대말"></section>
+      </div>
+      <nav id="trail" aria-label="지나온 낱말"></nav>
+      <footer><span>관계와 설명은 단단에서 새로 써서 틀릴 수 있습니다. 실 끝의 매듭은 우리말샘에도 있는 관계입니다.</span></footer>
+    </main>
+    <main id="browse" hidden>
       <section class="finder" aria-label="찾기">
         <header>
           <h1 class="tied">단단</h1>
           <input id="q" type="text" role="combobox" aria-expanded="true" aria-controls="list" aria-autocomplete="list"
-            aria-label="단어 찾기" placeholder="단어, 초성, 한자, 영어 (도전, ㄷㅈ, 挑戰)" autocomplete="off" spellcheck="false" autofocus />
+            aria-label="단어 찾기" placeholder="단어, 초성, 한자, 영어 (도전, ㄷㅈ, 挑戰)" autocomplete="off" spellcheck="false" />
           <nav aria-label="화면">
-            <button data-view="dict" aria-current="page">사전</button>
+            <button data-view="knot">유의어</button>
+            <button data-view="dict">사전</button>
             <button data-view="saved">단어장</button>
           </nav>
-          <button id="pin" class="quiet" aria-pressed="false">항상 위</button>
+          <button class="pin quiet" aria-pressed="false">항상 위</button>
         </header>
         <div class="filters">
           <select id="mode" aria-label="찾는 방법">
@@ -63,6 +97,8 @@
     <svg id="fly" class="cord" aria-hidden="true"><path class="red" pathLength="1" d="M0 0"/><path class="blue" pathLength="1" d="M0 0"/></svg>
     <div id="toast" role="status"></div>
     <script src="cord.js"></script>
+    <script src="words.js"></script>
+    <script src="knot.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

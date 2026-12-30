@@ -92,7 +92,7 @@ const META=${JSON.stringify(meta)}
 const SEARCH=${wrap('search.js')}
 const LOOKUP=((require)=>${wrap('lookup.js')})(()=>SEARCH)
 `)
-  for (const f of ['cord.js', 'app.js', 'style.css']) fs.copyFileSync(path.join(ROOT, 'ui', f), path.join(DIST, f))
+  for (const f of ['cord.js', 'words.js', 'knot.js', 'app.js', 'style.css']) fs.copyFileSync(path.join(ROOT, 'ui', f), path.join(DIST, f))
   fs.appendFileSync(path.join(DIST, 'style.css'), fs.readFileSync(path.join(__dirname, 'web.css'), 'utf8'))
   fs.mkdirSync(path.join(DIST, 'fonts'), { recursive: true })
   for (const f of fs.readdirSync(path.join(ROOT, 'ui', 'fonts'))) fs.copyFileSync(path.join(ROOT, 'ui', 'fonts', f), path.join(DIST, 'fonts', f))
@@ -108,13 +108,14 @@ const LOOKUP=((require)=>${wrap('lookup.js')})(()=>SEARCH)
     html = html.replace(a, () => b)
   }
   swap("font-src 'self'", "font-src 'self'; img-src 'self'; connect-src 'self' https://yjh0590.github.io; base-uri 'none'; form-action 'none'")
-  swap('<title>단단</title>', `<title>단단 · 국어사전</title>
-    <meta name="description" content="초성, 활용형, 한자로 찾는 빠른 국어사전. 98만 단어를 한 화면에 가득 띄우고, 저장한 말은 열 개씩 한 단으로 묶습니다." />`)
-  swap('<main id="browse">', '<main id="browse" class="wide">') // 받는 동안과 받은 뒤의 칸 너비를 같게
+  swap('<title>단단</title>', `<title>단단 · 유의어 사전</title>
+    <meta name="description" content="비슷한말은 홍실로, 반대말은 청실로 이어 보는 유의어 사전. 낱말마다 언제 쓰는 말인지 알려 주고, 98만 단어 국어사전도 함께 엽니다." />`)
+  swap('<main id="browse" hidden>', '<main id="browse" class="wide" hidden>') // 받는 동안과 받은 뒤의 칸 너비를 같게
   swap('            <option value="def">뜻풀이에서</option>\n            <option value="usage">용례에서</option>\n', '')
   swap('          <span class="keys">', '          <a href="https://oddz.click/">oddz.click</a>\n          <span class="keys">')
   swap('    <script src="cord.js">', '    <script src="core.js"></script>\n    <script src="web.js"></script>\n    <script src="cord.js">')
-  for (const f of ['style.css', 'core.js', 'web.js', 'cord.js', 'app.js']) swap(`"${f}"`, `"${f}?v=${crypto.createHash('sha1').update(fs.readFileSync(path.join(DIST, f))).digest('hex').slice(0, 8)}"`)
+  swap('우리말샘에도 있는 관계입니다.</span>', '우리말샘에도 있는 관계입니다.</span>\n        <a href="https://oddz.click/">oddz.click</a>')
+  for (const f of ['style.css', 'core.js', 'web.js', 'cord.js', 'words.js', 'knot.js', 'app.js']) swap(`"${f}"`, `"${f}?v=${crypto.createHash('sha1').update(fs.readFileSync(path.join(DIST, f))).digest('hex').slice(0, 8)}"`)
   fs.writeFileSync(path.join(DIST, 'index.html'), html)
 
   const size = (dir) => fs.readdirSync(dir, { withFileTypes: true }).reduce((n, f) => n + (f.isDirectory() ? size(path.join(dir, f.name)) : fs.statSync(path.join(dir, f.name)).size), 0)

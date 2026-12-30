@@ -1,5 +1,5 @@
 
 /* 웹 버전 */
 body { height: 100dvh; }
-#pin, #dense { display: none; }
+header .pin, #dense { display: none; }
 footer a { color: inherit; white-space: nowrap; }
