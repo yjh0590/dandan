@@ -9,7 +9,7 @@ const heads = WORDS_TEXT.trim().split('\n').filter((l) => !/^[=!]/.test(l)).map(
 assert.equal(new Set(heads.map(([w]) => w)).size, heads.length, '같은 낱말이 두 번 적혔습니다')
 for (const parts of heads) assert(parts.length === 3 && parts.every((p) => p && p === p.trim()), parts.join('|'))
 for (const [word, w] of Object.entries(WORDS)) {
-  assert(w.near.length + w.far.length, `이어진 말이 없습니다: ${word}`)
+  assert(w.near.length, `비슷한말이 없습니다: ${word}`)
   assert(w.near.length <= 6 && w.far.length <= 6, `이어진 말이 여섯 개를 넘습니다: ${word}`)
   assert(!w.near.some(([a]) => a === word || w.far.some(([b]) => a === b)), `비슷한말과 반대말이 겹칩니다: ${word}`)
   assert.equal(word !== bare(word), word in SENSES, `뜻 이름을 확인하세요: ${word}`)
