@@ -3,3 +3,5 @@
 body { height: 100dvh; }
 header .pin, #dense { display: none; }
 footer a { color: inherit; white-space: nowrap; }
+/* 아이폰은 16px보다 작은 칸을 누르면 화면을 확대한다 */
+@media (hover: none) { .filters select { font-size: 16px; } }
